@@ -14,6 +14,18 @@ import wide_wave
 
 
 class WireTiming(unittest.TestCase):
+    def test_partial_match_preserves_each_detection_identity(self):
+        onsets = [0, 530, 1740, 2480, 3960]
+        heard = [123, 653, 950, 2603, 4083]
+        self.assertEqual(acoustic.matched_indices(onsets, heard, 600), [(0, 0), (1, 1), (3, 3), (4, 4)])
+
+    def test_first_audible_pip_requires_a_unique_acoustic_match_to_first_write(self):
+        first = acoustic.startup_landmark
+        self.assertEqual(first([2200, 2520], [2330, 2650], 100, [130, 134]), 2230)
+        self.assertIsNone(first([2200, 2520], [2650], 100, [130, 134]))
+        self.assertIsNone(first([2200], [2320, 2340], 100, [130]))
+        self.assertIsNone(first([2200], [2330], 100, []))
+
     def test_detector_uses_left_channel_at_each_depth(self):
         for name, width, order in (("wav16", 2, "little"), ("aiff16", 2, "big"),
                                    ("wav24", 3, "little"), ("aiff24", 3, "big"), ("wav32", 4, "little")):

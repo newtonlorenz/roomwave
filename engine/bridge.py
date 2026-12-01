@@ -59,22 +59,41 @@ class SpeakerStopped(SourceChanged):
     pass
 
 
-def pcm16(raw):
-    """Quantise native float32 to signed PCM, preserving the full 16-bit grid."""
+def _encode_pcm(raw, width):
     samples = array.array("f", raw)
-    # Both macOS architectures are little endian. Power-of-two scaling is exact.
-    return array.array("h", (0 if math.isnan(x) else
-                             round(max(-1.0, min(32767 / 32768, x)) * 32768)
-                             for x in samples)).tobytes()
+    count = len(samples)
+    if raw == bytes(count * samples.itemsize):
+        return bytes(count * width)
+
+    scale = 1 << (8 * width - 1)
+    high = 1.0 - 1.0 / scale
+    # At this exponent, adjacent binary64 values are one PCM code apart.
+    # Adding a float32 sample rounds once to nearest-even. The offset has
+    # zero low bits, so those bytes now hold the signed PCM code, even below
+    # zero. The whole input range lies safely inside the same exponent.
+    offset = 1.5 * (2 ** 52) / scale
+
+    def saturated(x):
+        if math.isnan(x):
+            return offset
+        return offset - 1.0 if x < -1.0 else offset + high
+
+    words = [offset + x if -1.0 <= x <= high else saturated(x) for x in samples]
+    encoded = struct.pack(f"<{count}d", *words)
+    pcm = bytearray(count * width)
+    for lane in range(width):
+        pcm[lane::width] = encoded[lane::8]
+    return bytes(pcm)
+
+
+def pcm16(raw):
+    """Quantise native float32 to signed, packed little-endian PCM16."""
+    return _encode_pcm(raw, 2)
 
 
 def pcm24(raw):
-    """Quantise native float32 directly to packed, signed little-endian PCM24."""
-    samples = array.array("f", raw)
-    values = (0 if math.isnan(x) else round(max(-1.0, min(8388607 / 8388608, x)) * 8388608)
-              for x in samples)
-    return b"".join(v.to_bytes(3, "little", signed=True) for v in values)
-
+    """Quantise native float32 directly to signed, packed little-endian PCM24."""
+    return _encode_pcm(raw, 3)
 
 @dataclass(frozen=True)
 class WaveFormat:
@@ -349,7 +368,9 @@ class Stream:
 class ArrivalStream(Stream):
     """Drive live output directly from incoming frames, with no added reservoir."""
 
-    warm_blocks = 260
+    def __init__(self, cap, target, stop, trim, cushion):
+        super().__init__(cap, target, stop, trim, cushion)
+        self.warm_blocks = 170 if self.wave.bits == 24 else 260
 
     def permitted(self, own):
         return not self.stop.is_set() and own == self.generation and self.lease.valid()
@@ -388,12 +409,15 @@ class ArrivalStream(Stream):
 
     def warmup(self, writer, own):
         wave = self.wave
-        first = min(self.trim, 200) // 5
-        second = (self.trim - min(self.trim, 200)) // 5
+        # WAV24 starts draining after 800 ms in one stage. WAV16 keeps its
+        # separately measured two-stage schedule and longer startup.
+        first_at = 80 if wave.bits == 24 else 100
+        first_trim = self.trim if wave.bits == 24 else min(self.trim, 200)
+        first, second = first_trim // 5, (self.trim - first_trim) // 5
         start = time.monotonic()
         extra = 0.0
         for index in range(self.warm_blocks + 1):
-            if 100 <= index < 100 + first or 200 <= index < 200 + second:
+            if first_at <= index < first_at + first or 200 <= index < 200 + second:
                 extra += .005
             due = start + .010 * index + extra
             if self.stop.wait(max(0, due - time.monotonic())) or not self.permitted(own):

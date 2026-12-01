@@ -6,6 +6,8 @@ See the [0.3.0 transport and fidelity trials](transport-trials.md) for packed 24
 
 The [0.4.0 Minimum delay measurements](minimum-delay.md) cover 5 ms capture, the split between Mac and speaker delay, and stereo fidelity down to −102 dBFS.
 
+The [0.4.1 startup and CPU trials](startup.md) measure the first audible sound, interruptions within calibration tones and running sender CPU on identical PCM.
+
 ## Acoustic trials
 
 | Format | Startup trim | Local cushion | Pulses matched | Median capture to microphone |

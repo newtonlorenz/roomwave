@@ -108,7 +108,7 @@ class MicroframeTests(unittest.TestCase):
             self.assertEqual(header[5:11], (1, 2, 48000, 48000 * (bits // 4), bits // 4, bits))
             self.assertEqual(int(response.getheader("Content-Length")), 44 + header[-1])
             self.assertEqual(header[1], header[-1] + 36)
-            warm = b"".join(stream.wave.noise[k % len(stream.wave.noise)] for k in range(260))
+            warm = b"".join(stream.wave.noise[k % len(stream.wave.noise)] for k in range(stream.warm_blocks))
             self.assertEqual(response.read(len(warm)), warm)
             if reserve_ms:
                 # The single original warm-up input is stale. Provide the exact

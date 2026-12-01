@@ -1,6 +1,14 @@
 # Roomwave
 
-Stream your Mac’s system audio to a Sonos room from the menu bar. Roomwave sends uncompressed stereo WAV over your local network. It works with a single speaker or a verified bonded pair and leaves room grouping under your control.
+**Use your Sonos speakers as wireless speakers for your Mac.**
+
+Play a track in your music app, open a mix in your browser or put on a podcast. Pick your Sonos room from the Mac menu bar and the sound goes there, including to a bonded stereo pair. One volume slider controls the room. Disconnect to bring the sound back to your Mac.
+
+Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz, 16-bit audio over your LAN and trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
+
+**How responsive is it?** On a Sonos One stereo pair, the prototype measured **242 ms** from Mac capture to sound at the microphone (median of five matched pulses). That is about a quarter of a second: useful context if you plan to watch dialogue, play games or monitor a live instrument. The packaged app still needs its own acoustic measurement.
+
+[Download for Apple silicon](https://github.com/newtonlorenz/roomwave/releases/latest) · macOS 14.2 or newer · Open source under MIT
 
 ## Install
 

@@ -8,4 +8,6 @@ Roomwave's own Swift and Python code is released under the MIT licence in LICENS
 
 Roomwave uses Apple system frameworks supplied by macOS. Sonos is a trademark of Sonos, Inc. Roomwave is an independent project.
 
+The source-only fidelity experiment imports NumPy from the developer’s environment. Decoder checks can use a locally installed FFmpeg or Apple’s audio utilities. None of those tools or libraries is bundled in the app.
+
 The two-stage startup pacing in the original lab was independently implemented after studying the approach described by [StreamToSpeaker](https://github.com/Mihonarium/StreamToSpeaker/tree/4079a78729623ed59116acd761a0a3a5a9aa73df). No source files or binaries from that project are distributed here.

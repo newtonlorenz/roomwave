@@ -6,7 +6,7 @@ Play a track in your music app, open a mix in your browser or put on a podcast. 
 
 Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz stereo over your LAN. Choose standard 16-bit WAV or enable experimental 24-bit playback for a room. Roomwave trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
 
-**How responsive is it?** The experimental lower-latency mode measured **174 and 175 ms** from Mac capture to sound at the microphone on a Sonos One stereo pair. Standard buffering measured 249 and 243 ms in the same session. All 32 calibration pulses arrived across those four short runs. Start with standard adaptive buffering, or try **Buffering → Lower latency (experimental)** when responsiveness matters. [Measurements and method](experiments/README.md)
+**Hear your Mac through your Sonos in about 140 ms.** On a Mac Studio and a Sonos One stereo pair, **Minimum delay** measured **140.1 ms in 24-bit stereo** and **143.2 ms in 16-bit stereo**, from capture to sound at the microphone. All 32 pulses matched at each depth. The previous lower-latency mode measured 175.9 and 166.5 ms respectively in the same session. The final 24-bit build repeated at 137.2 ms. One short 16-bit repeat matched seven of eight detections within the timing window. A longer repeat matched all 32 pulses at 140.7 ms. [Measurements, methods and individual pulse delays](experiments/minimum-delay.md)
 
 [Read the 24-bit and latency experiments](experiments/transport-trials.md)
 
@@ -23,11 +23,13 @@ The downloadable build uses local ad-hoc code signatures. Gatekeeper may require
 
 ## Audio and buffering
 
-Set the default output device to 48,000 Hz stereo in Audio MIDI Setup. Roomwave requests native floating-point audio from Core Audio, converts it directly to the chosen PCM depth without resampling, and sends 10 ms blocks. During warm-up it sends a very quiet keepalive and drains part of the speaker’s startup buffer before switching to live audio. The speaker still controls its playback clock and part of the delay.
+Set the default output device to 48,000 Hz stereo in Audio MIDI Setup. Roomwave requests native floating-point audio from Core Audio and converts it directly to the chosen PCM depth without resampling. During warm-up it sends a very quiet keepalive and drains part of the speaker’s startup buffer before switching to live audio. The speaker still controls its playback clock and part of the delay.
 
 **Audio format → Higher resolution (24-bit WAV, experimental)** keeps eight additional sample bits on the wire when the source supplies them. The choice is saved for the selected room. Roomwave uses 16-bit WAV by default and for automatic recovery. The menu shows the format after connection. Playback has been confirmed acoustically on one Sonos One pair. Internal speaker processing precision and compatibility with other models remain unverified.
 
-**Lower latency (experimental)** starts with a 40 ms local cushion and a format-specific trim (400 ms for 16-bit, 350 ms for 24-bit). On instability it steps back to standard buffering. Automatic reconnection also uses adaptive buffering.
+**Minimum delay (experimental)** sends each 5 ms chunk as it arrives, with no added live queue and exact digital silence during pauses. While disconnected, select a room and choose **Buffering → Minimum delay (experimental)**. Pair it with **Audio format → Higher resolution** for the measured 24-bit setting. The choice is saved for that room. A failed minimum-delay session can recover using adaptive 16-bit playback.
+
+**Lower latency (experimental)** sends 10 ms blocks, starts with a 40 ms local cushion and uses a format-specific trim (400 ms for 16-bit, 350 ms for 24-bit). On instability it steps back to standard buffering. Automatic reconnection also uses adaptive buffering.
 
 **Adaptive** starts with the lab’s 350 ms startup trim and 80 ms local cushion on a new room. Repeated underruns, overflows or transport stalls trigger a more conservative restart. After two clean minutes on a downgraded setting, Roomwave remembers a 25 ms increase in trim for the next connection, up to 350 ms. **Conservative** starts with zero trim and a 120 ms cushion. The trim setting describes how much startup buffering Roomwave tries to remove. It is not a measurement of listening delay.
 

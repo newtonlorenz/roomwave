@@ -49,8 +49,11 @@ class PackedWave(unittest.TestCase):
                                      for call in target.av.call_args_list), 1)
 
     def test_normal_and_recovery_transport(self):
-        for recovering, bits in [(False, 24), (True, 16)]:
-            with self.subTest(recovering=recovering), tempfile.TemporaryDirectory() as tmp:
+        cases = [("adaptive", False, "wav24", 24), ("adaptive", True, "wav24", 16),
+                 ("immediate", False, "wav16", 16), ("immediate", False, "wav24", 24),
+                 ("immediate", True, "wav24", 16)]
+        for profile, recovering, requested, bits in cases:
+            with self.subTest(profile=profile, recovering=recovering, requested=requested), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
                 helper = directory / "synthetic-capture"
                 helper.write_text("#!" + sys.executable + "\n" + '''
@@ -75,17 +78,17 @@ while True:
                             conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
                             try:
                                 conn.request(method, parsed.path)
-                                response = conn.getresponse()
-                                if response.status != 200:
-                                    raise ValueError(f"{method} returned {response.status}")
-                                length.append(int(response.getheader("Content-Length")))
-                                if method == "GET":
-                                    headers.append(response.read(44))
-                                    for _ in range(280):
-                                        block = response.read(bridge.FRAMES * frame_bytes)
-                                        if block == pair * bridge.FRAMES:
-                                            live.append(block)
-                                            return
+                                with conn.getresponse() as response:
+                                    if response.status != 200:
+                                        raise ValueError(f"{method} returned {response.status}")
+                                    length.append(int(response.getheader("Content-Length")))
+                                    if method == "GET":
+                                        headers.append(response.read(44))
+                                        for _ in range(280):
+                                            block = response.read(bridge.FRAMES * frame_bytes)
+                                            if block == pair * bridge.FRAMES:
+                                                live.append(block)
+                                                return
                             finally:
                                 conn.close()
                     except Exception as exc:
@@ -109,13 +112,20 @@ while True:
                         return {"CurrentURI": self.uri, "CurrentTransportState": "PLAYING" if self.uri else "STOPPED"}
 
                 target = Target()
-                args = SimpleNamespace(room="example", tap=helper, recover=recovering, format="wav24",
-                                       profile="adaptive", trim_ms=350, monitor_local=True,
+                args = SimpleNamespace(room="example", tap=helper, recover=recovering, format=requested,
+                                       profile=profile, trim_ms=350, monitor_local=True,
                                        test_pid=None, seconds=6)
                 with patch.object(bridge, "STATE", directory), patch.object(bridge, "emit") as emit:
                     bridge.run(args, target, stop)
                 ready = [c.kwargs for c in emit.call_args_list if c.args == ("live_ready",)]
                 self.assertEqual([e["format"] for e in ready], [f"wav{bits}"])
+                if profile == "immediate" and not recovering:
+                    self.assertEqual(ready[0]["step_ms"], 5)
+                    self.assertEqual(ready[0]["cushion_ms"], 0)
+                    self.assertEqual(ready[0]["trim_ms"], 350 if bits == 24 else 375)
+                elif recovering:
+                    self.assertNotIn("step_ms", ready[0])
+                    self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), (350, 80))
                 target.client.join(5)
                 self.assertFalse(target.client.is_alive())
                 self.assertFalse(failures, failures)

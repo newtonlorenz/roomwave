@@ -32,15 +32,18 @@ func runGuiChecks(on delegate: AppDelegate) {
         return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
     }
 
+    let minimum = "Minimum delay (experimental)"
     let standard = "Standard (16-bit WAV)"
     let higher = "Higher resolution (24-bit WAV, experimental)"
     defaults.set(["other-room": "wav24"], forKey: "formatByRoom")
+    defaults.set(["other-room"], forKey: "minimumDelayRooms")
     defaults.set(false, forKey: "adaptive")
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     expect("Room discovery") { root.item(withTitle: "Choose a room")?.submenu?.item(withTitle: "Studio fixture") != nil }
     precondition(root.item(withTitle: "Buffering")?.submenu?.item(withTitle: "Conservative")?.state == .on)
     precondition(defaults.string(forKey: "room") == nil && root.item(withTitle: "Connect")?.isEnabled == false)
     precondition(root.item(withTitle: "Audio format")?.isEnabled == false)
+    precondition(root.item(withTitle: "Buffering")?.submenu?.item(withTitle: minimum)?.isEnabled == false)
     activate("Studio fixture", in: root.item(withTitle: "Choose a room")!.submenu!)
     expect("Volume read") {
         root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }
@@ -113,7 +116,33 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate("Disconnect", in: root)
     expect("Stop higher-resolution test") { root.items.first?.title == "Disconnected" }
     precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: higher)?.state == .on)
+    activate(minimum, in: root.item(withTitle: "Buffering")!.submenu!)
+    precondition(Set(defaults.stringArray(forKey: "minimumDelayRooms") ?? []) == ["other-room", "test-room"])
+    precondition(defaults.string(forKey: "bufferProfile") == "adaptive")
+    activate("Connect", in: root)
+    expect("Explicit per-room minimum delay with chosen audio format") { root.items.first?.title == "Connected · 24-bit WAV" }
+    let minimumRun = arguments().last!
+    precondition(minimumRun.suffix(4) == ["--profile", "immediate", "--format", "wav24"])
+    precondition(root.item(withTitle: "Buffering")?.isEnabled == false)
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Minimum delay recovers in 16-bit Adaptive") {
+        root.items.first?.title == "Connected · 16-bit WAV · adaptive recovery"
+    }
+    let minimumRecovery = arguments().last!
+    precondition(minimumRecovery.contains("--recover") && !minimumRecovery.contains("immediate") &&
+                 !minimumRecovery.contains("--format") && minimumRecovery.contains("adaptive"))
+    activate("Disconnect", in: root)
+    expect("Stop minimum-delay test") { root.items.first?.title == "Disconnected" }
+    precondition(root.item(withTitle: "Buffering")?.submenu?.item(withTitle: minimum)?.state == .on)
     activate(standard, in: root.item(withTitle: "Audio format")!.submenu!)
+    activate("Connect", in: root)
+    expect("Explicit per-room minimum delay with standard audio") { root.items.first?.title == "Connected" }
+    precondition(arguments().last?.suffix(2) == ["--profile", "immediate"])
+    activate("Disconnect", in: root)
+    expect("Stop standard minimum-delay test") { root.items.first?.title == "Disconnected" }
+    activate("Conservative", in: root.item(withTitle: "Buffering")!.submenu!)
+    precondition(defaults.stringArray(forKey: "minimumDelayRooms") == ["other-room"])
     precondition(defaults.dictionary(forKey: "formatByRoom")?["other-room"] as? String == "wav24")
     precondition(defaults.dictionary(forKey: "formatByRoom")?["test-room"] as? String == "wav16")
     print("GUI checks passed: room, volume, profiles, per-room format, manual connect, recovery format, ownership and retry budget.")

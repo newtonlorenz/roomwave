@@ -64,6 +64,27 @@ def match_pulses(markers, heard, max_delay_ms):
     return [round(v, 1) for v in best]
 
 
+def wire_tone(block, name):
+    """Detect positive excursions of the synthetic left channel on the wire."""
+    if name == "float32":
+        return max(memoryview(block).cast("f")[::2], default=0) > .003
+    width = {"wav16": 2, "aiff16": 2, "wav24": 3, "aiff24": 3, "wav32": 4}[name]
+    big = name.startswith("aiff")
+    offset = 0 if big else width - 2
+    view = memoryview(block)
+    return any(int.from_bytes(view[i:i + 2], "big" if big else "little", signed=True) > 98
+               for i in range(offset, len(block), 2 * width))
+
+
+def stages(capture, wire, acoustic, expected=len(ONSETS)):
+    if not len(capture) == len(wire) == len(acoustic) == expected:
+        return {}
+    local = [round(w - c, 2) for c, w in zip(capture, wire)]
+    speaker = [round(total - first, 2) for total, first in zip(acoustic, local)]
+    if min(local) < 0 or min(speaker) < 0:
+        return {}
+    return {"capture_to_write_ms": local, "write_to_microphone_ms": speaker}
+
 def close_child(proc):
     if proc.poll() is None:
         proc.terminate()
@@ -82,10 +103,11 @@ def measure(args):
                 target.av("GetTransportInfo").get("CurrentTransportState") not in {"STOPPED", "NO_MEDIA_PRESENT"}):
             raise RuntimeError("The selected room has a source. Stop it and clear it before measuring.")
     require_idle()
-    onsets = tuple(t + (args.quiet_gap if i >= 4 else 0) for i, t in enumerate(ONSETS))
-    trial_seconds = (26 if args.format.startswith("flac") else 18) + args.quiet_gap
+    onsets = tuple(t + 9 * repeat + (args.quiet_gap if repeat or i >= 4 else 0)
+                   for repeat in range(args.pulse_sets) for i, t in enumerate(ONSETS))
+    trial_seconds = (26 if args.format.startswith("flac") else 18) + args.quiet_gap + 9 * (args.pulse_sets - 1)
     source_has_low_bits = False
-    markers, heard, events = [], [], []
+    markers, heard, events, wire = [], [], [], []
     def observe(raw):
         nonlocal source_has_low_bits
         now = time.monotonic_ns() / 1e6
@@ -117,6 +139,9 @@ def measure(args):
         player = subprocess.Popen(["/usr/bin/afplay", str(path)])
         stack.callback(close_child, player)
         stop = threading.Event()
+        if args.microframes:
+            import microframes
+            stack.enter_context(microframes.install(bridge, 5, reserve_ms=args.frame_reserve_ms))
         if args.live_zero:
             import quiet
             stack.enter_context(quiet.live_zero(bridge))
@@ -127,7 +152,13 @@ def measure(args):
             import pacing
             stack.enter_context(pacing.install(bridge, args.pacing))
         native24 = args.format == "wav24" and hasattr(bridge, "wave_format")
-        if native24:
+        if args.format in {"aiff16", "aiff24", "wav32", "float32"}:
+            if args.format.startswith("aiff"):
+                import aiff_wire as adapter
+            else:
+                import wide_wave as adapter
+            stack.enter_context(adapter.install(bridge, args.format, on_capture=observe))
+        elif native24:
             encode = bridge.pcm24
             def measured24(raw):
                 observe(raw)
@@ -151,11 +182,24 @@ def measure(args):
                 observe(raw)
                 return original(raw)
             stack.enter_context(patch.object(bridge, "pcm16", measured))
-        base = bridge.Stream
+        stream_name = "ArrivalStream" if args.product_profile == "immediate" else "Stream"
+        base = getattr(bridge, stream_name)
         class MeasuredStream(base):
             def __init__(self, cap, target, stop, trim, cushion):
-                super().__init__(cap, target, stop, trim, args.cushion_ms // 10)
-        stack.enter_context(patch.object(bridge, "Stream", MeasuredStream))
+                super().__init__(cap, target, stop, trim, cushion if args.product_profile else args.cushion_ms // 10)
+            def pace(self, writer, own):
+                if not args.wire_timing:
+                    return super().pace(writer, own)
+                class TimedWriter:
+                    def write(sink, block):
+                        result = writer.write(block)
+                        now = time.monotonic_ns() / 1e6
+                        if (self.live and (not wire or now - wire[-1] >= 250)
+                                and wire_tone(block, args.format)):
+                            wire.append(now)
+                        return result
+                return super().pace(TimedWriter(), own)
+        stack.enter_context(patch.object(bridge, stream_name, MeasuredStream))
         stack.enter_context(patch.object(bridge, "STATE", Path(folder)))
         stack.enter_context(patch.object(bridge, "emit", event))
         # Check for source changes immediately before selecting the trial URL.
@@ -168,22 +212,32 @@ def measure(args):
             return original_av(instance, action, **values)
         with patch.object(type(target), "av", guarded_av):
             options = SimpleNamespace(room=args.room, tap=args.tap, test_pid=player.pid,
-                                      monitor_local=False, profile="adaptive", trim_ms=args.trim_ms,
+                                      monitor_local=False, profile=args.product_profile or "adaptive", trim_ms=args.trim_ms,
                                       format="wav24" if native24 else "wav16",
                                       seconds=trial_seconds, recover=False)
             bridge.run(options, target, stop)
         close_child(meter)
         reader.join(timeout=2)
     delays = match_pulses(markers, heard, 9000)
+    # Keep relative event times so a reader can investigate timing outliers and
+    # spurious detections without a microphone recording or host timestamps.
+    timeline = ({name: [round(value - markers[0], 2) for value in values]
+                 for name, values in (("capture_ms", markers), ("write_ms", wire), ("microphone_ms", heard))}
+                if markers else {})
     ready = [e for e in events if e["event"] == "live_ready"]
     stats = next((e for e in events if e["event"] == "capture_stats"), {})
-    complete = (len(delays) == len(markers) == len(ONSETS) and len(ready) == 1
-                and ready[0]["trim_ms"] == args.trim_ms and stats.get("sent_blocks", 0) > 0
+    complete = (len(delays) == len(markers) == len(onsets) and len(ready) == 1
+                and (args.product_profile or ready[0]["trim_ms"] == args.trim_ms) and stats.get("sent_blocks", 0) > 0
                 and stats.get("underruns") == stats.get("dropped") == 0
                 and not any(e["event"] == "reconnecting" for e in events))
-    return dict(format=args.format, native_wav24=native24, pacing=args.pacing, quiet=args.quiet, live_zero=args.live_zero, quiet_gap_s=args.quiet_gap,
-                captured_sub_16bit_detail=source_has_low_bits, trim_ms=args.trim_ms, cushion_ms=args.cushion_ms,
-                expected=len(ONSETS), captured=len(markers), heard=len(heard),
+    return dict(format=args.format, product_profile=args.product_profile,
+                microframes=args.microframes or bool(ready and ready[0].get("step_ms") == 5), wire_markers=len(wire),
+                stages=stages(markers, wire, delays, len(onsets)), timeline=timeline, native_wav24=native24, pacing=args.pacing,
+                quiet=args.quiet, live_zero=args.live_zero, quiet_gap_s=args.quiet_gap,
+                captured_sub_16bit_detail=source_has_low_bits,
+                trim_ms=ready[0]["trim_ms"] if ready else args.trim_ms,
+                cushion_ms=ready[0]["cushion_ms"] if ready else (args.frame_reserve_ms if args.microframes else args.cushion_ms),
+                expected=len(onsets), captured=len(markers), heard=len(heard),
                 delays_ms=delays, median_ms=round(statistics.median(delays), 1) if len(delays) >= 5 else None,
                 complete=complete, events=events)
 
@@ -195,14 +249,33 @@ if __name__ == "__main__":
     parser.add_argument("--meter", required=True, type=Path)
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 501, 25))
     parser.add_argument("--cushion-ms", type=int, default=80, choices=range(20, 121, 10))
-    parser.add_argument("--format", default="wav16", choices=("wav16", "wav24", "l24", "flac24", "flac-pad", "flac-preroll", "flac-both", "flac-fixed"))
+    parser.add_argument("--format", default="wav16", choices=("wav16", "wav24", "aiff16", "aiff24", "wav32", "float32", "l24", "flac24", "flac-pad", "flac-preroll", "flac-both", "flac-fixed"))
     parser.add_argument("--pacing", choices=("standard", "ramp", "pull"), default="standard")
     silence = parser.add_mutually_exclusive_group()
     silence.add_argument("--quiet", action="store_true", help="Sparse low-level WAV16 keepalive")
     silence.add_argument("--live-zero", action="store_true", help="Keep startup filler, send zero for live silence")
     parser.add_argument("--quiet-gap", type=int, default=0, choices=range(0, 25),
                         help="Additional silent seconds between the fourth and fifth pulse")
+    parser.add_argument("--microframes", action="store_true", help="Send 5 ms native capture chunks immediately")
+    parser.add_argument("--product-profile", choices=("adaptive", "stable", "fast", "immediate"),
+                        help="Use the actual app profile, including its initial trim and cushion")
+    parser.add_argument("--pulse-sets", choices=(1, 2, 3, 4), type=int, default=1,
+                        help="Repeat the eight-pulse programme every nine seconds")
+    parser.add_argument("--frame-reserve-ms", type=int, default=0, choices=(0, 10, 20),
+                        help="Pace 5 ms writes with this much live capture in reserve")
+    parser.add_argument("--wire-timing", action="store_true", help="Timestamp synthetic pulse writes on the HTTP connection")
     options = parser.parse_args()
+    if options.product_profile and (options.format not in {"wav16", "wav24"} or options.microframes
+                                    or options.quiet or options.live_zero or options.pacing != "standard"):
+        parser.error("--product-profile requires the original app transport")
+    if 18 + options.quiet_gap + 9 * (options.pulse_sets - 1) + (8 if options.format.startswith("flac") else 0) > 52:
+        parser.error("Pulse sequence exceeds the detector's 60-second observation limit")
+    if options.frame_reserve_ms and not options.microframes:
+        parser.error("--frame-reserve-ms requires --microframes")
+    if options.microframes and (options.format not in {"wav16", "wav24"} or options.pacing != "standard" or options.live_zero or options.quiet):
+        parser.error("--microframes requires unmodified WAV16 or WAV24")
+    if options.wire_timing and (options.format not in {"wav16", "wav24", "wav32", "float32", "aiff16", "aiff24"}):
+        parser.error("--wire-timing requires an uncompressed PCM candidate")
     if options.live_zero and (options.format not in {"wav16", "wav24"} or options.pacing != "standard"):
         parser.error("--live-zero requires standard WAV pacing")
     if options.pacing != "standard" and options.format != "wav16":

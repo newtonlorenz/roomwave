@@ -4,6 +4,8 @@ The lower-latency profile was chosen from capture-to-microphone measurements on 
 
 See the [0.3.0 transport and fidelity trials](transport-trials.md) for packed 24-bit WAV, alternate sender clocks, live silence and FLAC startup framing.
 
+The [0.4.0 Minimum delay measurements](minimum-delay.md) cover 5 ms capture, the split between Mac and speaker delay, and stereo fidelity down to −102 dBFS.
+
 ## Acoustic trials
 
 | Format | Startup trim | Local cushion | Pulses matched | Median capture to microphone |

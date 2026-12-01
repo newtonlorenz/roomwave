@@ -55,8 +55,103 @@ class AudioTests(unittest.TestCase):
         for uri, state, expected in [("radio", "PLAYING", False), ("radio", "STOPPED", False),
                                       ("own", "STOPPED", False), ("own", "PAUSED_PLAYBACK", False), ("own", "PLAYING", True),
                                       ("", "NO_MEDIA_PRESENT", True), ("", "PLAYING", False)]:
-            target.av.side_effect = [{"CurrentURI": uri}, {"CurrentTransportState": state}]
+            target.av.side_effect = [{"CurrentURI": uri}, {"CurrentTransportState": state}] * 2
             self.assertEqual(bridge.can_recover(target, "own"), expected)
+
+    def test_recovery_refuses_a_source_that_changes_between_reads(self):
+        target = mock.Mock()
+        target.av.side_effect = [{"CurrentURI": ""}, {"CurrentTransportState": "STOPPED"},
+                                 {"CurrentURI": "radio"}, {"CurrentTransportState": "PLAYING"}]
+        self.assertFalse(bridge.can_recover(target, "previous"))
+
+    def test_transient_live_failure_reconciles_pause_stop_and_source_before_cleanup(self):
+        class Target:
+            ip = local_ip = "127.0.0.1"
+            uri = ""
+            state = "STOPPED"
+            failing = False
+
+            def __init__(self, scenario):
+                self.scenario = scenario
+                self.writes = []
+                self.state_reads = 0
+
+            def verify(self):
+                if self.failing and self.scenario == "offline":
+                    raise OSError("Unreachable")
+                if self.failing and self.scenario == "grouped":
+                    raise rooms.UnsafeRoom("Grouped")
+
+            def av(self, action, **values):
+                if action == "SetAVTransportURI":
+                    self.uri = values["CurrentURI"]
+                    self.writes.append("set" if self.uri else "clear")
+                elif action == "Play":
+                    self.state = "PLAYING"
+                    self.writes.append("play")
+                elif action == "Stop":
+                    self.state = "STOPPED"
+                    self.writes.append("stop")
+                elif action == "GetMediaInfo":
+                    return {"CurrentURI": self.uri}
+                elif action == "GetTransportInfo":
+                    if self.failing:
+                        self.state_reads += 1
+                        if self.scenario == "late-pause" and self.state_reads == 2:
+                            self.state = "PAUSED_PLAYBACK"
+                        if self.scenario == "late-takeover" and self.state_reads == 2:
+                            self.uri = "radio"
+                    return {"CurrentTransportState": self.state}
+                return {}
+
+        scenarios = [("paused", bridge.SpeakerStopped), ("stopped", bridge.SpeakerStopped),
+                     ("cleared", bridge.SourceChanged), ("replaced", bridge.SourceChanged),
+                     ("late-pause", bridge.SpeakerStopped), ("late-takeover", bridge.SourceChanged),
+                     ("transitioning", bridge.SourceChanged), ("grouped", rooms.UnsafeRoom),
+                     ("offline", RuntimeError), ("active", RuntimeError),
+                     ("startup-rejected", RuntimeError), ("disconnect", None)]
+        for scenario, expected in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                target = Target(scenario)
+                stop = threading.Event()
+                cap = mock.Mock(drops=0, underruns=0)
+                cap.ready.wait.return_value = True
+                stream = bridge.Stream(cap, target, stop, 350, 8)
+                def simultaneous_failure():
+                    if scenario == "disconnect":
+                        stop.set()
+                        return
+                    # Simulate the HTTP worker having already unwound: live is
+                    # false but a successful live connection has been latched.
+                    stream.played = scenario != "startup-rejected"
+                    target.failing = True
+                    target.state = {"paused": "PAUSED_PLAYBACK", "stopped": "STOPPED",
+                                    "startup-rejected": "STOPPED", "transitioning": "TRANSITIONING"
+                                    }.get(scenario, "PLAYING")
+                    if scenario in {"cleared", "replaced"}:
+                        target.uri = "" if scenario == "cleared" else "radio"
+                    raise RuntimeError("Capture failed")
+                cap.check.side_effect = simultaneous_failure
+                args = SimpleNamespace(room="example", recover=False, profile="adaptive",
+                                       trim_ms=350, seconds=0)
+                with mock.patch.object(bridge, "STATE", Path(tmp)), \
+                        mock.patch.object(bridge, "Capture", return_value=cap), \
+                        mock.patch.object(bridge, "Stream", return_value=stream):
+                    if expected:
+                        with self.assertRaises(expected):
+                            bridge.run(args, target, stop)
+                    else:
+                        bridge.run(args, target, stop)
+                writes = ["set", "play"]
+                if scenario in {"active", "startup-rejected"}:
+                    writes += ["clear"]
+                elif scenario == "disconnect":
+                    writes += ["stop", "clear"]
+                self.assertEqual(target.writes, writes)
+                if scenario == "offline":
+                    self.assertTrue((Path(tmp) / "last-session.json").exists())
+                if expected and issubclass(expected, bridge.SourceChanged):
+                    self.assertFalse((Path(tmp) / "last-session.json").exists())
 
     def test_clean_session_suggests_only_one_increment_for_next_time(self):
         target = mock.Mock()
@@ -96,6 +191,28 @@ class AudioTests(unittest.TestCase):
                                               mock.call("reconnecting", attempt=2, trim_ms=0)])
         self.assertEqual(stream.cushion, 16)
         self.assertEqual(sum(call.args[0] == "SetAVTransportURI" for call in target.av.call_args_list), 1)
+
+    def test_immediate_falls_back_via_fresh_session_only(self):
+        target = mock.Mock()
+        target.av.side_effect = lambda action, **_: {
+            "GetMediaInfo": {"CurrentURI": "test"}, "GetTransportInfo": {"CurrentTransportState": "PLAYING"}
+        }.get(action, {})
+        cap = mock.Mock(drops=3, underruns=0)
+        stream = bridge.ArrivalStream(cap, target, threading.Event(), 375, 0)
+        args = SimpleNamespace(room="example", recover=False, seconds=0, profile="immediate")
+        stop = mock.Mock()
+        stop.wait.return_value = stop.is_set.return_value = False
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bridge, "STATE", Path(tmp)):
+            with self.assertRaisesRegex(RuntimeError, "Recovery uses adaptive 16-bit WAV"):
+                bridge.supervise(args, target, cap, stream, "test", None, stop)
+        self.assertEqual(sum(call.args[0] == "Play" for call in target.av.call_args_list), 1)
+        self.assertEqual(bridge.initial_buffer("immediate", 200, True, "wav24"), (350, 8))
+        stream.played = True
+        stream.lease.renew()
+        writer = mock.Mock()
+        stream.pace(writer, stream.generation)
+        self.assertRegex(str(cap.error), "reopened")
+        writer.write.assert_not_called()
 
     def test_topology_change_ends_live_stream_without_controlling_group(self):
         """Use synthetic local capture, an actual HTTP client and a mutable fake renderer."""

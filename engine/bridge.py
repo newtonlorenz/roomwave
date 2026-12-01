@@ -86,6 +86,14 @@ class WaveFormat:
     blocks: int
     content_length: int
 
+    def capture_block(self, raw):
+        block = self.encode(raw)
+        if block == self.silence and not any(memoryview(raw).cast("f")):
+            # The sender recognises this exact object as idle. Quiet programme
+            # that rounds to the same PCM codes must keep its quantised samples.
+            return self.silence
+        return block
+
 
 def wave_format(name="wav16"):
     if name == "wav16":
@@ -124,8 +132,10 @@ class Capture:
         if not args.monitor_local:
             cmd.append("--mute")
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-        threading.Thread(target=self.metadata, daemon=True).start()
-        threading.Thread(target=self.pump, daemon=True).start()
+        self.readers = [(threading.Thread(target=self.metadata, daemon=True), self.proc.stderr),
+                        (threading.Thread(target=self.pump, daemon=True), self.proc.stdout)]
+        for reader, _ in self.readers:
+            reader.start()
 
     def metadata(self):
         for line in self.proc.stderr:
@@ -147,7 +157,7 @@ class Capture:
         for data in iter(lambda: self.proc.stdout.read(8192), b""):
             remainder.extend(data)
             while len(remainder) >= CAPTURE_BYTES:
-                block = self.wave.encode(remainder[:CAPTURE_BYTES])
+                block = self.wave.capture_block(remainder[:CAPTURE_BYTES])
                 del remainder[:CAPTURE_BYTES]
                 with self.lock:
                     if self.live and len(self.queue) == self.queue.maxlen:
@@ -180,6 +190,7 @@ class Capture:
             return self.wave.silence
 
     def close(self):
+        self.format_seen.set()
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -187,7 +198,63 @@ class Capture:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=2)
+        for reader, pipe in self.readers:
+            reader.join(timeout=2)
+            if not reader.is_alive():
+                pipe.close()
         emit("capture_stats", sent_blocks=self.sent, underruns=self.underruns, dropped=self.drops)
+
+
+class ArrivalCapture(Capture):
+    """Read 5 ms chunks directly from the native stereo capture helper."""
+
+    frame_bytes = CAPTURE_BYTES // 2
+
+    def __init__(self, args):
+        self.closing = threading.Event()
+        self.pump_done = threading.Event()
+        super().__init__(args)
+
+    def pump(self):
+        self.arrival = threading.Condition(self.lock)
+        try:
+            if not self.format_seen.wait(7) or self.error:
+                return
+            remainder = bytearray()
+            while not self.closing.is_set():
+                data = self.proc.stdout.read(8192)
+                if not data:
+                    return
+                remainder.extend(data)
+                while len(remainder) >= self.frame_bytes:
+                    block = self.wave.encode(remainder[:self.frame_bytes])
+                    del remainder[:self.frame_bytes]
+                    with self.arrival:
+                        # Before live, only the newest input could ever be used.
+                        # During live, apply backpressure instead of overwriting.
+                        available = self.arrival.wait_for(
+                            lambda: self.closing.is_set() or not self.live
+                            or len(self.queue) < self.queue.maxlen, timeout=1)
+                        if self.closing.is_set():
+                            return
+                        if not available:
+                            self.error = RuntimeError("The live audio writer stalled.")
+                            return
+                        self.last_capture = time.monotonic()
+                        self.queue.append((self.last_capture, block))
+                        self.arrival.notify_all()
+                    self.ready.set()
+        finally:
+            self.pump_done.set()
+            with self.arrival:
+                self.arrival.notify_all()
+
+    def close(self):
+        self.closing.set()
+        if hasattr(self, "arrival"):
+            with self.arrival:
+                self.arrival.notify_all()
+        super().close()
 
 
 class Lease:
@@ -212,7 +279,8 @@ class Stream:
         self.route = "/" + secrets.token_urlsafe(24) + suffix
         self.lock = threading.Lock()
         self.generation = 0
-        self.active = self.live = False
+        self.active = self.live = self.played = False
+        self.claimed = False
         self.last_write = 0
 
     @property
@@ -270,12 +338,99 @@ class Stream:
                     return
                 if k == 260:
                     self.cap.start_live(self.cushion)
-                    self.live = True
+                    self.played = self.live = True
                     emit("live_ready", trim_ms=trim, cushion_ms=self.cushion * 10,
                          format=f"wav{wave.bits}")
                 block = self.cap.take() if k >= 260 else wave.silence
-            writer.write(wave.noise[k % len(wave.noise)] if block == wave.silence else block)
+            writer.write(wave.noise[k % len(wave.noise)] if block is wave.silence else block)
             self.last_write = time.monotonic()
+
+
+class ArrivalStream(Stream):
+    """Drive live output directly from incoming frames, with no added reservoir."""
+
+    warm_blocks = 260
+
+    def permitted(self, own):
+        return not self.stop.is_set() and own == self.generation and self.lease.valid()
+
+    def pace(self, writer, own):
+        with self.lock:
+            if self.played and self.permitted(own):
+                self.cap.error = RuntimeError("The speaker reopened the Immediate stream. "
+                                              "Recovery uses adaptive 16-bit WAV.")
+                return
+        if not self.warmup(writer, own):
+            return
+        with self.lock:
+            if not self.permitted(own):
+                return
+            self.cap.start_live(0)
+            self.played = self.live = True
+            emit("live_ready", format=f"wav{self.wave.bits}", trim_ms=self.trim,
+                 cushion_ms=0, step_ms=5, retained_chunks=0)
+        # Each advertised 10 ms block contains two 5 ms writes.
+        for _ in range((self.wave.blocks - self.warm_blocks) * 2):
+            if not self.write_next(writer, own):
+                return
+
+    def write_next(self, writer, own):
+        block = self.next_frame(own)
+        if block is None or not self.permitted(own):
+            return False
+        # The production socket enforces a one-second write timeout. The frame
+        # is already quantised to the selected depth, including digital silence.
+        writer.write(block)
+        self.last_write = time.monotonic()
+        with self.cap.lock:
+            self.cap.sent += 1
+        return True
+
+    def warmup(self, writer, own):
+        wave = self.wave
+        first = min(self.trim, 200) // 5
+        second = (self.trim - min(self.trim, 200)) // 5
+        start = time.monotonic()
+        extra = 0.0
+        for index in range(self.warm_blocks + 1):
+            if 100 <= index < 100 + first or 200 <= index < 200 + second:
+                extra += .005
+            due = start + .010 * index + extra
+            if self.stop.wait(max(0, due - time.monotonic())) or not self.permitted(own):
+                return False
+            if index == self.warm_blocks:
+                break
+            writer.write(wave.noise[index % len(wave.noise)])
+            self.last_write = time.monotonic()
+        return True
+
+    def next_frame(self, own):
+        cap = self.cap
+        deadline = time.monotonic() + 1
+        while self.permitted(own):
+            with cap.arrival:
+                if not cap.queue:
+                    if cap.pump_done.is_set() or cap.error:
+                        return None
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        cap.error = RuntimeError("No native audio frames for one second.")
+                        return None
+                    # Arrival notification normally wakes us immediately. The
+                    # timeout also honours room cancellation during dead input.
+                    cap.arrival.wait(min(.05, remaining))
+                    continue
+            # Match the production stream→capture lock order and recheck
+            # generation before dequeuing on behalf of this HTTP connection.
+            with self.lock:
+                if not self.permitted(own):
+                    return None
+                with cap.arrival:
+                    if cap.queue:
+                        _, frame = cap.queue.popleft()
+                        cap.arrival.notify_all()
+                        return frame
+        return None
 
 
 def handler_for(stream):
@@ -332,12 +487,42 @@ def owned(target, url):
     return target.av("GetMediaInfo").get("CurrentURI") == url
 
 
-def can_recover(target, previous):
-    uri = target.av("GetMediaInfo").get("CurrentURI")
-    state = target.av("GetTransportInfo").get("CurrentTransportState")
-    return (state in {"PLAYING", "TRANSITIONING"} and uri == previous and bool(uri)) or (
-        uri == "" and state in {"STOPPED", "NO_MEDIA_PRESENT"})
+def transport_snapshot(target):
+    return (target.av("GetMediaInfo").get("CurrentURI"),
+            target.av("GetTransportInfo").get("CurrentTransportState"))
 
+
+def can_recover(target, previous):
+    uri, state = transport_snapshot(target)
+    allowed = (state in {"PLAYING", "TRANSITIONING"} and uri == previous and bool(uri)) or (
+        uri == "" and state in {"STOPPED", "NO_MEDIA_PRESENT"})
+    # UPnP returns the URI and transport state in separate responses. An
+    # apparently idle room can change source while those reads are in flight.
+    return allowed and transport_snapshot(target) == (uri, state)
+
+
+def release_failed_source(target, url, played):
+    """Resolve user intent while the HTTP producer still exists."""
+    prior = None
+    for _ in range(2):
+        target.verify()
+        uri, state = transport_snapshot(target)
+        if uri != url:
+            raise SourceChanged()
+        if state == "PAUSED_PLAYBACK" or (played and state == "STOPPED"):
+            raise SpeakerStopped()
+        # A stopped, newly assigned URI is normal when the speaker rejects a
+        # format before its first live block. Preserve that startup fallback.
+        if state != "PLAYING" and (played or state not in {"STOPPED", "TRANSITIONING"}):
+            raise SourceChanged()
+        if prior is not None and prior != state:
+            raise SourceChanged()
+        prior = state
+    if not owned(target, url):
+        raise SourceChanged()
+    # Do not first Stop: doing so destroys the evidence of a user's pause and
+    # creates an extra control race. The mutating call revalidates the room.
+    target.av("SetAVTransportURI", CurrentURI="", CurrentURIMetaData="")
 
 def remember(path, data):
     tmp = path.with_suffix(".tmp")
@@ -347,6 +532,9 @@ def remember(path, data):
 
 
 def supervise(args, target, cap, stream, url, previous, stop):
+    profile = getattr(args, "profile", "adaptive")
+    if profile == "immediate" and args.recover:
+        profile = "adaptive"
     target.verify()
     if args.recover and not can_recover(target, previous):
         raise SourceChanged()
@@ -367,6 +555,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
             raise
 
     start_action("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=didl)
+    stream.claimed = True
     remember(STATE / "last-session.json", dict(room=args.room, uri=url))
     target.verify()
     if stop.is_set() or not owned(target, url):
@@ -404,13 +593,13 @@ def supervise(args, target, cap, stream, url, previous, stop):
             hinted_generation = stream.generation
         elif clean_since is None:
             clean_since = now
-        elif (args.profile == "adaptive" and stream.trim < 350
+        elif (profile == "adaptive" and stream.trim < 350
               and now - clean_since >= 120):
             # Apply on the next connection. Changing trim mid-track causes gaps.
             emit("adaptive_trim", trim_ms=stream.trim + 25)
             clean_since = float("inf")
         last_glitches = glitches
-        unstable = args.profile != "stable" and glitches - errors >= 3
+        unstable = profile != "stable" and glitches - errors >= 3
         disconnected = not stream.active and now - max(attempt, stream.last_write) > 5
         stalled = stream.active and now - stream.last_write > 3
         if not (unstable or disconnected or stalled):
@@ -421,6 +610,8 @@ def supervise(args, target, cap, stream, url, previous, stop):
             continue
         # A new bit depth requires a new URI and capture format. End this session
         # and let the bounded supervisor start a fresh WAV16 capture after cleanup.
+        if profile == "immediate":
+            raise RuntimeError("Immediate playback was interrupted. Recovery uses adaptive 16-bit WAV.")
         if stream.wave.bits == 24:
             raise RuntimeError("The 24-bit stream was interrupted. Recovery uses 16-bit WAV.")
         if retries >= 2:
@@ -430,7 +621,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
         with stream.lock:
             stream.generation += 1
             stream.active = stream.live = False
-            fallback_trim = 350 if args.profile == "fast" else 200
+            fallback_trim = 350 if profile == "fast" else 200
             stream.trim = min(stream.trim, fallback_trim if retries == 1 else 0)
             stream.cushion = min(16, stream.cushion + 4)
         emit("reconnecting", attempt=retries, trim_ms=stream.trim)
@@ -448,6 +639,10 @@ def supervise(args, target, cap, stream, url, previous, stop):
 
 
 def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
+    if profile == "immediate":
+        if recovering:
+            return 350, 8
+        return (350 if audio_format == "wav24" else 375), 0
     if profile == "stable":
         return 0, 12
     if profile == "fast" and not recovering:
@@ -468,8 +663,11 @@ def run(args, target, stop):
     if args.recover and not can_recover(target, previous):
         raise SourceChanged()
     trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover, getattr(args, "format", "wav16"))
+    immediate = args.profile == "immediate" and not args.recover
+    capture_type = ArrivalCapture if immediate else Capture
+    stream_type = ArrivalStream if immediate else Stream
     with contextlib.ExitStack() as stack:
-        cap = Capture(args)
+        cap = capture_type(args)
         stack.callback(cap.close)
         deadline = time.monotonic() + 7
         while not cap.ready.wait(.1):
@@ -478,26 +676,44 @@ def run(args, target, stop):
             cap.check()
             if time.monotonic() >= deadline:
                 raise ConfigurationError("Capture did not initialise. Check System Audio Recording permission.")
-        stream = Stream(cap, target, stop, trim, cushion)
+        stream = stream_type(cap, target, stop, trim, cushion)
         server = RoomServer((target.local_ip, 0), handler_for(stream))
         server.room_ip = target.ip
         stack.callback(server.server_close)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
         stack.callback(server.shutdown)
         url = f"http://{target.local_ip}:{server.server_port}{stream.route}"
-        leave_controls = False
+        clear_on_exit = True
         try:
             supervise(args, target, cap, stream, url, previous, stop)
         except SourceChanged:
-            leave_controls = True
+            clear_on_exit = False
+            path.unlink(missing_ok=True)
+            raise
+        except ValueError:
+            # Includes a rejected room identity or topology. Never send cleanup
+            # commands to a room that failed these checks.
+            clear_on_exit = False
+            raise
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            if stream.claimed and not stop.is_set():
+                clear_on_exit = False
+                try:
+                    release_failed_source(target, url, stream.played)
+                except SourceChanged:
+                    path.unlink(missing_ok=True)
+                    raise
+                except (OSError, subprocess.TimeoutExpired):
+                    # An unreachable room keeps its receipt. A bounded retry
+                    # must recheck the selected room and current transport.
+                    pass
+                else:
+                    path.unlink(missing_ok=True)
             raise
         finally:
             stop.set()
-            # Release capture before any possibly slow network cleanup.
             stack.close()
-            if leave_controls:
-                path.unlink(missing_ok=True)
-            else:
+            if clear_on_exit:
                 try:
                     target.verify()
                     if owned(target, url):
@@ -516,7 +732,7 @@ def main():
     parser.add_argument("command", choices=["run"])
     parser.add_argument("--room", required=True)
     parser.add_argument("--tap", required=True, type=Path)
-    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast"])
+    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast", "immediate"])
     parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16",
                         help="Stereo PCM precision; automatic recovery uses compatible WAV16")
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 351, 25))

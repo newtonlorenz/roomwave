@@ -1,0 +1,62 @@
+#!/bin/bash
+# Builds one native-architecture bundle. All intermediate files are disposable.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+arch=$(uname -m)
+case "$arch" in
+  arm64) upstream=aarch64; digest=cbb424442f2f04454984a85c260ec56dcb99b1af3fdafa16c03f492d92212f35 ;;
+  x86_64) upstream=x86_64; digest=b56d8dcca317f8a307d51d0d81f784b9ac6e469abefcff48ed1085221fb9922d ;;
+  *) echo "Unsupported build architecture: $arch" >&2; exit 1 ;;
+esac
+mkdir -p build/cache dist
+stage=$(mktemp -d "${TMPDIR:-/tmp}/roomwave.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Roomwave.app"
+res="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$res/engine" "$res/Notices"
+cp packaging/Info.plist "$app/Contents/"
+cp engine/{bridge,rooms}.py "$res/engine/"
+cp LICENSE THIRD_PARTY.md "$res/Notices/"
+sed 's/Copyright (c) 2026 Roomwave contributors/Copyright (C) 2025 Nick Payne./' LICENSE > "$res/Notices/AudioTee.txt"
+
+tap_pin=56ac954369a09318e46b88a6eec33c2d2b0d32a3
+git init -q "$stage/tap"
+git -C "$stage/tap" fetch -q --depth=1 https://github.com/makeusabrew/audiotee.git "$tap_pin"
+git -C "$stage/tap" checkout -q --detach FETCH_HEAD
+test "$(git -C "$stage/tap" rev-parse HEAD)" = "$tap_pin"
+swift build --package-path "$stage/tap" -c release -Xswiftc -file-prefix-map -Xswiftc "$stage/tap=AudioTee"
+cp "$stage/tap/.build/release/audiotee" "$res/audiotee"
+strip -S "$res/audiotee"
+codesign --force --sign - "$res/audiotee"
+xcrun swiftc -O -file-prefix-map "$root=Roomwave" -target "$arch-apple-macos14.2" App/*.swift -o "$app/Contents/MacOS/Roomwave"
+
+asset="cpython-3.13.18%2B20261124-$upstream-apple-darwin-pgo%2Blto-full.tar.zst"
+archive="$root/build/cache/$digest.tar.zst"
+if [[ ! -f "$archive" ]]; then
+  curl -fsSL --retry 3 "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/$asset" -o "$stage/runtime.tar.zst"
+  echo "$digest  $stage/runtime.tar.zst" | shasum -a 256 -c -
+  mv "$stage/runtime.tar.zst" "$archive"
+fi
+echo "$digest  $archive" | shasum -a 256 -c -
+tar xf "$archive" -C "$stage" python/install/bin/python3.13 python/install/lib/libpython3.13.dylib python/install/lib/python3.13 python/licenses
+rt="$res/runtime"
+mkdir -p "$rt/bin" "$rt/lib"
+mv "$stage/python/licenses" "$res/Notices/python"
+mv "$stage/python/install/bin/python3.13" "$rt/bin/"
+mv "$stage/python/install/lib/"{libpython3.13.dylib,python3.13} "$rt/lib/"
+# Development and package management tools are unnecessary in the application.
+stdlib="$rt/lib/python3.13"
+rm -rf "$stdlib/"{site-packages,ensurepip,test,idlelib,tkinter,turtledemo,config-*}
+find "$stdlib" -name __pycache__ -type d -prune -exec rm -rf {} +
+ln -s runtime/bin/python3.13 "$res/python"
+"$res/python" -IB -c 'import http.server, xml.etree.ElementTree, array, socket, struct'
+xattr -cr "$app"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+zip="Roomwave-$version-$arch.zip"
+ditto -c -k --norsrc --keepParent "$app" "$stage/$zip"
+mv "$stage/$zip" "dist/$zip"
+(cd dist && shasum -a 256 "$zip" > "$zip.sha256")
+echo "Built dist/$zip"

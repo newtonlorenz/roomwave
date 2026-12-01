@@ -1,0 +1,404 @@
+import AppKit
+import ServiceManagement
+
+private struct Room: Decodable {
+    let id: String
+    let name: String
+}
+
+// Launch the exact helper installed with this app. Keep device output out of
+// Console, and ignore user Python packages and environment overrides.
+private enum Helpers {
+    static func process(_ script: String, _ arguments: [String]) throws -> (Process, Pipe) {
+        guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+        let bundledPython = resources.appendingPathComponent("python")
+        let process = Process()
+        process.executableURL = bundledPython
+        process.arguments = ["-E", "-s", "-B", "-u",
+                             resources.appendingPathComponent("engine/\(script).py").path] + arguments
+        var environment = ProcessInfo.processInfo.environment
+        environment["ROOMWAVE_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        process.environment = environment
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        return (process, output)
+    }
+
+    static func rooms(_ arguments: [String], completion: @escaping (Data?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var result: Data?
+            if let (process, output) = try? process("rooms", arguments) {
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 { result = data }
+            }
+            let response = result
+            DispatchQueue.main.async { completion(response) }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let defaults = UserDefaults.standard
+    let menu = NSMenu()
+    private var item: NSStatusItem!
+    private var rooms = [Room]()
+    private var selected: String? { defaults.string(forKey: "room") }
+    private var adaptive: Bool { defaults.object(forKey: "adaptive") as? Bool ?? true }
+    private var status = "Disconnected"
+    private var scanning = false
+    private var discoveryNote: String?
+    private var volume: Int?
+    private var volumeBusy = false
+    private var volumeVersion = 0
+
+    private var engine: Process?
+    private var intent: String?
+    private var retry: DispatchWorkItem?
+    private var attempts = 0
+    private var sleeping = false
+    private var interruptedForSleep = false
+    private var needsQuit = false
+    private var engineError: String?
+    private var saveTrim: DispatchWorkItem?
+    private let delays = [2, 5, 12]
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Login opens the controls. Capture always begins with a user action.
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: "Roomwave")
+        item.button?.setAccessibilityLabel("Roomwave")
+        item.menu = menu
+        menu.autoenablesItems = false
+        menu.delegate = self
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        render()
+        scan()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if selected != nil { readVolume() }
+        render()
+    }
+
+    @discardableResult
+    private func row(_ title: String, _ action: Selector? = nil, in parent: NSMenu? = nil) -> NSMenuItem {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.isEnabled = action != nil
+        (parent ?? menu).addItem(entry)
+        return entry
+    }
+
+    private func render() {
+        menu.removeAllItems()
+        item.button?.toolTip = "Roomwave · " + status
+        row(status)
+        let active = intent != nil || engine != nil
+        let name = rooms.first { $0.id == selected }?.name ?? defaults.string(forKey: "roomName")
+        let chooser = row(name.map { "Room · " + $0 } ?? "Choose a room")
+        let choices = NSMenu()
+        choices.autoenablesItems = false
+        chooser.submenu = choices
+        chooser.isEnabled = !active
+        for room in rooms {
+            let option = row(room.name, #selector(selectRoom(_:)), in: choices)
+            option.representedObject = room.id
+            option.state = room.id == selected ? .on : .off
+        }
+        if let message = discoveryNote { row(message, in: choices) }
+        if !rooms.isEmpty { choices.addItem(.separator()) }
+        row(scanning ? "Searching…" : "Refresh rooms", #selector(scan), in: choices).isEnabled = !scanning
+
+        if active {
+            row("Disconnect", #selector(disconnect)).isEnabled = intent != nil
+        } else {
+            row("Connect", #selector(connect)).isEnabled = selected != nil && !sleeping
+        }
+
+        let sliderItem = NSMenuItem()
+        let box = NSStackView()
+        box.orientation = .horizontal
+        box.spacing = 10
+        box.edgeInsets = NSEdgeInsets(top: 3, left: 16, bottom: 3, right: 12)
+        let label = NSTextField(labelWithString: volume.map { "Volume \($0)%" } ?? "Volume")
+        label.font = .systemFont(ofSize: 13)
+        label.widthAnchor.constraint(equalToConstant: 92).isActive = true
+        let slider = NSSlider(value: Double(volume ?? 0), minValue: 0, maxValue: 100,
+                              target: self, action: #selector(changeVolume(_:)))
+        slider.setAccessibilityLabel("Selected room volume")
+        slider.isContinuous = false
+        slider.isEnabled = selected != nil && volume != nil && !volumeBusy
+        box.addArrangedSubview(label)
+        box.addArrangedSubview(slider)
+        box.frame = NSRect(x: 0, y: 0, width: 265, height: 30)
+        sliderItem.view = box
+        menu.addItem(sliderItem)
+        menu.addItem(.separator())
+
+        let profiles = row("Buffering")
+        let options = NSMenu()
+        options.autoenablesItems = false
+        profiles.submenu = options
+        profiles.isEnabled = !active
+        for (title, value) in [("Adaptive", true), ("Conservative", false)] {
+            let option = row(title, #selector(profile(_:)), in: options)
+            option.representedObject = value
+            option.state = value == adaptive ? .on : .off
+        }
+        let login = row("Open at login", #selector(toggleLogin))
+        switch SMAppService.mainApp.status {
+        case .enabled: login.state = .on
+        case .requiresApproval: login.title = "Approve login item in System Settings…"
+        default: break
+        }
+        menu.addItem(.separator())
+        row("Quit Roomwave", #selector(quit)).keyEquivalent = "q"
+    }
+
+    @objc private func scan() {
+        guard !scanning else { return }
+        scanning = true
+        discoveryNote = nil
+        render()
+        Helpers.rooms(["list"]) { [weak self] data in
+            guard let self else { return }
+            self.scanning = false
+            if let data, let list = try? JSONDecoder().decode([Room].self, from: data) {
+                self.rooms = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                self.discoveryNote = list.isEmpty ? "No eligible rooms found" : nil
+            } else {
+                self.discoveryNote = "Room discovery failed"
+            }
+            self.render()
+        }
+    }
+
+    @objc private func selectRoom(_ sender: NSMenuItem) {
+        guard engine == nil, intent == nil, let id = sender.representedObject as? String,
+              let room = rooms.first(where: { $0.id == id }) else { return }
+        defaults.set(id, forKey: "room")
+        defaults.set(room.name, forKey: "roomName")
+        volumeVersion += 1
+        volumeBusy = false
+        volume = nil
+        status = "Disconnected"
+        readVolume()
+        render()
+    }
+
+    private func readVolume() { volumeCommand(nil) }
+
+    @objc private func changeVolume(_ sender: NSSlider) {
+        volumeCommand(Int(sender.doubleValue.rounded()))
+    }
+
+    private func volumeCommand(_ newVolume: Int?) {
+        guard let id = selected, !volumeBusy else { return }
+        let version = volumeVersion
+        volumeBusy = true
+        var args = ["volume", "--room", id]
+        if let value = newVolume { args += ["--set", String(value)] }
+        Helpers.rooms(args) { [weak self] data in
+            guard let self, self.volumeVersion == version, self.selected == id else { return }
+            self.volumeBusy = false
+            let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Int]
+            self.volume = object?["volume"]
+            if self.volume == nil && newVolume != nil { NSSound.beep() }
+            self.render()
+        }
+    }
+
+    @objc private func profile(_ sender: NSMenuItem) {
+        guard intent == nil, engine == nil, let value = sender.representedObject as? Bool else { return }
+        defaults.set(value, forKey: "adaptive")
+        render()
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            switch SMAppService.mainApp.status {
+            case .enabled: try SMAppService.mainApp.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Couldn’t change the login setting"
+            alert.runModal()
+        }
+        render()
+    }
+
+    @objc private func connect() {
+        guard engine == nil, intent == nil, !sleeping, let room = selected else { return }
+        intent = room
+        attempts = 0
+        launch(room, recovering: false)
+    }
+
+    private func launch(_ room: String, recovering: Bool) {
+        guard engine == nil, intent == room, !sleeping, !needsQuit else { return }
+        retry = nil
+        engineError = nil
+        status = recovering ? "Reconnecting…" : "Connecting…"
+        render()
+        guard let tap = Bundle.main.resourceURL?.appendingPathComponent("audiotee") else {
+            finish("Capture helper missing"); return
+        }
+        var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", adaptive ? "adaptive" : "stable"]
+        if recovering { arguments.append("--recover") }
+        if adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
+            arguments += ["--trim-ms", String(trim)]
+        }
+        do {
+            let (process, output) = try Helpers.process("bridge", arguments)
+            engine = process
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var pending = Data()
+                let reader = output.fileHandleForReading
+                while true {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    pending.append(chunk)
+                    while let delimiter = pending.firstIndex(of: 10) {
+                        let line = Data(pending[..<delimiter])
+                        pending.removeSubrange(...delimiter)
+                        DispatchQueue.main.async { self?.event(line, from: process, room: room) }
+                    }
+                    if pending.count > 16384 { pending.removeAll() }
+                }
+                process.waitUntilExit()
+                DispatchQueue.main.async { self?.ended(process) }
+            }
+        } catch {
+            finish("Couldn’t start the audio service")
+        }
+    }
+
+    private func event(_ line: Data, from process: Process, room: String) {
+        guard engine === process, intent == room, !interruptedForSleep,
+              let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              let kind = json["event"] as? String else { return }
+        switch kind {
+        case "live_ready", "adaptive_trim":
+            status = "Connected"
+            saveTrim?.cancel()
+            if adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
+                // A short-lived stream is poor evidence for remembering a setting.
+                let save = DispatchWorkItem { [weak self] in
+                    guard let self, self.engine === process, self.intent == room else { return }
+                    var values = self.defaults.dictionary(forKey: "trimByRoom") ?? [:]
+                    values[room] = trim
+                    self.defaults.set(values, forKey: "trimByRoom")
+                }
+                saveTrim = save
+                if kind == "adaptive_trim" {
+                    // The engine emits this hint only after a stable observation window.
+                    save.perform()
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: save)
+                }
+            }
+        case "reconnecting", "stream_disconnected":
+            saveTrim?.cancel()
+            status = "Waiting for speaker…"
+        case "error":
+            engineError = json["message"] as? String
+        case "external_source_changed": engineError = "Another source is playing"
+        case "speaker_stopped": engineError = "Playback stopped on the speaker"
+        default: return
+        }
+        render()
+    }
+
+    private func ended(_ process: Process) {
+        guard engine === process else { return }
+        engine = nil
+        saveTrim?.cancel()
+        if needsQuit { NSApp.reply(toApplicationShouldTerminate: true); return }
+        guard intent != nil else { finish("Disconnected"); return }
+        if interruptedForSleep {
+            interruptedForSleep = false
+            if !sleeping { scheduleRetry() }
+        } else if process.terminationReason == .exit && process.terminationStatus == 2 {
+            scheduleRetry()
+        } else {
+            finish(engineError ?? (process.terminationStatus == 0 ? "Disconnected" : "Connection stopped"))
+        }
+    }
+
+    private func scheduleRetry() {
+        guard let room = intent, !sleeping, retry == nil, !needsQuit else { return }
+        guard attempts < delays.count else { finish(engineError ?? "Room unavailable · reconnect manually"); return }
+        let delay = delays[attempts]
+        attempts += 1
+        status = "Retry \(attempts) of \(delays.count) in \(delay)s"
+        let task = DispatchWorkItem { [weak self] in self?.launch(room, recovering: true) }
+        retry = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: task)
+        render()
+    }
+
+    private func finish(_ message: String) {
+        retry?.cancel()
+        retry = nil
+        intent = nil
+        interruptedForSleep = false
+        status = String(message.prefix(120))
+        render()
+    }
+
+    @objc private func disconnect() {
+        finish(engine == nil ? "Disconnected" : "Disconnecting…")
+        saveTrim?.cancel()
+        if let engine, engine.isRunning { engine.terminate() }
+    }
+
+    @objc private func willSleep() {
+        sleeping = true
+        guard intent != nil else { return }
+        retry?.cancel()
+        retry = nil
+        saveTrim?.cancel()
+        status = "Sleeping"
+        if let engine {
+            interruptedForSleep = true
+            if engine.isRunning { engine.terminate() }
+        }
+        render()
+    }
+
+    @objc private func didWake() {
+        sleeping = false
+        if intent != nil && engine == nil { scheduleRetry() }
+        render()
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        needsQuit = true
+        retry?.cancel()
+        saveTrim?.cancel()
+        intent = nil
+        guard let engine else { return .terminateNow }
+        if engine.isRunning { engine.terminate() }
+        return .terminateLater
+    }
+}
+
+let app = NSApplication.shared
+private let delegate = AppDelegate()
+app.setActivationPolicy(.accessory)
+app.delegate = delegate
+#if ROOMWAVE_GUI_TEST
+runGuiChecks(on: delegate)
+#else
+app.run()
+#endif

@@ -1,0 +1,76 @@
+import AppKit
+
+// Drive the same menu items and workspace notifications as a user. The test
+// bundle contains only mock room and audio helpers, and uses its own defaults.
+func runGuiChecks(on delegate: AppDelegate) {
+    precondition(Bundle.main.bundleIdentifier == "org.roomwave.tests.gui")
+    let defaults = UserDefaults.standard
+    let domain = Bundle.main.bundleIdentifier!
+    defaults.removePersistentDomain(forName: domain)
+    defer { defaults.removePersistentDomain(forName: domain) }
+
+    let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ROOMWAVE_GUI_TEST_DIR"]!)
+    let root = delegate.menu
+    let notifications = NSWorkspace.shared.notificationCenter
+    func expect(_ message: String, _ predicate: () -> Bool) {
+        let deadline = Date().addingTimeInterval(30)
+        while !predicate() && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        precondition(predicate(), message)
+    }
+    func activate(_ title: String, in menu: NSMenu) {
+        let index = menu.indexOfItem(withTitle: title)
+        precondition(index >= 0 && menu.items[index].isEnabled, title)
+        menu.performActionForItem(at: index)
+    }
+    func mode(_ value: String) {
+        try! value.write(to: directory.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+    }
+    func arguments() -> [[String]] {
+        let data = try! Data(contentsOf: directory.appendingPathComponent("args"))
+        return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
+    }
+
+    delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    expect("Room discovery") { root.item(withTitle: "Choose a room")?.submenu?.item(withTitle: "Studio fixture") != nil }
+    precondition(defaults.string(forKey: "room") == nil && root.item(withTitle: "Connect")?.isEnabled == false)
+    activate("Studio fixture", in: root.item(withTitle: "Choose a room")!.submenu!)
+    expect("Volume read") {
+        root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }
+            .contains { $0.isEnabled && $0.integerValue == 20 }
+    }
+    activate("Conservative", in: root.item(withTitle: "Buffering")!.submenu!)
+    precondition(!defaults.bool(forKey: "adaptive"))
+    activate("Adaptive", in: root.item(withTitle: "Buffering")!.submenu!)
+    precondition(defaults.bool(forKey: "adaptive"))
+    let volumeSlider = root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }.first!
+    volumeSlider.integerValue = 15
+    volumeSlider.sendAction(volumeSlider.action, to: volumeSlider.target)
+    expect("Volume write") {
+        root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }
+            .contains { $0.isEnabled && $0.integerValue == 15 }
+    }
+    mode("transient")
+    activate("Connect", in: root)
+    expect("First retry") { root.items.first?.title == "Retry 1 of 3 in 2s" }
+    activate("Disconnect", in: root)
+    mode("live")
+    activate("Connect", in: root)
+    expect("Connected") { root.items.first?.title == "Connected" }
+    expect("Per-room trim hint") { defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 225 }
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    mode("takeover")
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Wake yields to competing playback") { root.items.first?.title == "Another source is playing" }
+    var runs = arguments()
+    precondition(runs.last?.suffix(2) == ["--trim-ms", "225"])
+    precondition(runs.count == 3 && !runs[0].contains("--recover") && !runs[1].contains("--recover") && runs[2].contains("--recover"))
+
+    mode("transient")
+    activate("Connect", in: root)
+    expect("Recovery budget exhausted") { root.items.first?.title == "Room unavailable · reconnect manually" }
+    runs = arguments()
+    precondition(runs.count == 7 && !runs[3].contains("--recover") && runs[4...].allSatisfy { $0.contains("--recover") })
+    print("GUI checks passed: discovery, selection, volume, connect, disconnect, wake, ownership and retry budget.")
+}

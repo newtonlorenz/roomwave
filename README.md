@@ -1,0 +1,56 @@
+# Roomwave
+
+Stream your Mac’s system audio to a Sonos room from the menu bar. Roomwave sends uncompressed stereo WAV over your local network. It works with a single speaker or a verified bonded pair and leaves room grouping under your control.
+
+## Install
+
+1. Download the ZIP for your Mac’s architecture from [Releases](https://github.com/newtonlorenz/roomwave/releases). To check the download, put its companion checksum in the same folder and run `shasum -a 256 -c Roomwave-*.zip.sha256`.
+2. Unzip and move **Roomwave.app** to your personal Applications folder (`~/Applications`). Open it from Finder. The release includes the audio helper and Python runtime. It requires macOS 14.2 or later.
+3. Choose the speaker icon in the menu bar, select a room and click **Connect**. Connecting replaces the room’s current source. macOS may request Local Network and System Audio Recording access. If capture is denied, review Privacy & Security in System Settings, quit Roomwave and open it again.
+4. Adjust **Volume** to change the selected room’s master volume. **Disconnect** releases the capture tap and restores local output. Choose **Open at login** to start the menu bar controls at sign-in. Each new launch starts disconnected.
+
+The downloadable build uses local ad-hoc code signatures. Gatekeeper may require approval through Privacy & Security. You can also build from source. There is no Developer ID signature or Apple notarisation for this release.
+
+## Audio and buffering
+
+Set the default output device to 48,000 Hz stereo in Audio MIDI Setup. Roomwave requests native floating-point audio from Core Audio, converts it to 16-bit stereo PCM without resampling, and sends 10 ms blocks. During warm-up it sends a very quiet keepalive and drains part of the speaker’s startup buffer before switching to live audio. The speaker still controls its playback clock and part of the delay.
+
+**Adaptive** starts with the lab’s 350 ms startup trim and 80 ms local cushion on a new room. Repeated underruns, overflows or transport stalls trigger a more conservative restart. After two clean minutes on a downgraded setting, Roomwave remembers a 25 ms increase in trim for the next connection, up to 350 ms. **Conservative** starts with zero trim and a 120 ms cushion. The trim setting describes how much startup buffering Roomwave tries to remove. It is not a measurement of listening delay.
+
+A transient failure can trigger three new connection attempts after 2, 5 and 12 seconds. Wake recovery applies only to a previously requested session. Disconnect cancels pending recovery. A grouped room, identity change or competing source stops recovery. If retries run out, select Connect again when the room is available.
+
+## Network and privacy
+
+Use a trusted, directly attached IPv4 LAN with SSDP multicast enabled and Sonos local UPnP control available. Guest Wi-Fi isolation, routed VLANs, VPN-only paths and blocked multicast can prevent discovery. Both the Mac and the speaker need to accept local connections. IPv6-only networks are unsupported.
+
+Roomwave discovers room coordinators, checks speaker identity and validates the room topology before control operations and repeatedly during playback. A second visible room is refused even when it has the same name. Invisible bonded members must match the coordinator’s explicit channel map. The bridge never groups or ungroups speakers.
+
+The stream listens on the selected LAN interface, accepts the selected coordinator’s address and requires a fresh random URL. The speaker fetches WAV over plain HTTP. If checks stop succeeding, the stream’s authorisation expires within 1.5 seconds. Audio already fetched by a speaker can still play, including during a group change. The local network and speaker must be trusted.
+
+Room selection and buffer preferences stay in macOS user preferences. The service uses a per-user lock and a short-lived session record to recognise its stream during recovery. The app has no cloud service, telemetry or audio recording. Manual disconnect stops the bridge’s stream. Previous music must be resumed in Sonos.
+
+## Build and test
+
+On a Mac with Git, Xcode or the Command Line Tools, and internet access:
+
+```sh
+git clone https://github.com/newtonlorenz/roomwave.git
+cd roomwave
+python3 -m unittest discover -s tests -v
+tests/gui.sh
+scripts/build
+```
+
+The build produces a native-architecture ZIP and SHA-256 file in `dist/`. The builder fetches the pinned AudioTee source and checks the bundled runtime against its pinned SHA-256. Build on Intel to produce an Intel ZIP. Source and release archives are distributed separately. [Third-party notices](THIRD_PARTY.md)
+
+## Uninstall
+
+Turn off **Open at login** if enabled, choose **Quit Roomwave**, then move Roomwave.app to the Bin. To erase local preferences, run `defaults delete io.github.newtonlorenz.roomwave` after quitting. In Finder, use Go to Folder to open `~/Library/Application Support` and move the Roomwave folder to the Bin. The app installs no system driver or privileged helper.
+
+## Verification
+
+The original 48 kHz prototype measured **241.6 ms median capture-to-microphone delay** on a Sonos One stereo pair, with five matched calibration pulses. The listener confirmed clean playback. This is a prototype measurement on one setup. The packaged app has no independently measured latency figure.
+
+The Mac Studio checks covered room discovery, read-only volume on the real stereo pair, byte-for-byte conversion against the lab across 960,000 samples, and the compiled menu controls. Automated tests exercised changing topology during an actual HTTP stream with a simulated speaker, wake notifications, source takeover and retry exhaustion. An installed Apple silicon release build streamed 525 live blocks from its bundled native capture helper to a local test receiver, with zero underruns and zero dropped blocks. The helper captured only a silent test player during this check. The real stereo pair continued playing its existing source. Physical sleep, speaker reboot, login at sign-in and Intel hardware remain untested.
+
+Roomwave is independent of Sonos. [Licence](LICENSE)

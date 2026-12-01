@@ -1,0 +1,218 @@
+[
+  {
+    "format": "wav16",
+    "trim_ms": 350,
+    "cushion_ms": 80,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      251.1,
+      247.7,
+      252.4,
+      245.8,
+      253.8,
+      246.4,
+      246.4,
+      253.1
+    ],
+    "complete": true,
+    "sent_blocks": 1524,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 350,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      208.2,
+      204.9,
+      209.5,
+      202.8,
+      210.8,
+      203.5,
+      203.5,
+      210.1
+    ],
+    "complete": true,
+    "sent_blocks": 1522,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 400,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      180.6,
+      177.3,
+      171.9,
+      175.3,
+      173.3,
+      186.0,
+      165.9,
+      172.6
+    ],
+    "complete": true,
+    "sent_blocks": 1519,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 375,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      174.5,
+      171.2,
+      175.9,
+      179.7,
+      176.1,
+      169.8,
+      169.9,
+      186.5
+    ],
+    "complete": true,
+    "sent_blocks": 1504,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "flac24",
+    "trim_ms": 350,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 7,
+    "delays_ms": [
+      873.8
+    ],
+    "complete": false,
+    "sent_blocks": 1517,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 400,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      187.2,
+      183.9,
+      178.6,
+      171.9,
+      159.9,
+      182.5,
+      152.5,
+      159.2
+    ],
+    "complete": true,
+    "sent_blocks": 1508,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 350,
+    "cushion_ms": 80,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      242.0,
+      238.6,
+      243.3,
+      246.9,
+      244.6,
+      237.3,
+      237.2,
+      243.9
+    ],
+    "complete": true,
+    "sent_blocks": 1522,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 425,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 7,
+    "delays_ms": [
+      205.6,
+      172.5,
+      167.2,
+      190.5,
+      158.5,
+      141.1,
+      167.8
+    ],
+    "complete": false,
+    "sent_blocks": 1506,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 450,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 0,
+    "delays_ms": [],
+    "complete": false,
+    "sent_blocks": 1514,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "wav16",
+    "trim_ms": 475,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 0,
+    "delays_ms": [],
+    "complete": false,
+    "sent_blocks": 1502,
+    "underruns": 0,
+    "dropped": 0
+  },
+  {
+    "format": "flac24",
+    "trim_ms": 350,
+    "cushion_ms": 40,
+    "expected": 8,
+    "captured": 8,
+    "heard": 8,
+    "delays_ms": [
+      3356.0,
+      3352.7,
+      3357.4,
+      3350.7,
+      3348.0,
+      3351.3,
+      3351.3,
+      3357.6
+    ],
+    "complete": true,
+    "sent_blocks": 2327,
+    "underruns": 0,
+    "dropped": 0
+  }
+]

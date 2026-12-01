@@ -6,7 +6,7 @@ Play a track in your music app, open a mix in your browser or put on a podcast. 
 
 Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz, 16-bit audio over your LAN and trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
 
-**How responsive is it?** On a Sonos One stereo pair, the prototype measured **242 ms** from Mac capture to sound at the microphone (median of five matched pulses). That is about a quarter of a second: useful context if you plan to watch dialogue, play games or monitor a live instrument. The packaged app still needs its own acoustic measurement.
+**How responsive is it?** The experimental lower-latency mode measured **174 and 175 ms** from Mac capture to sound at the microphone on a Sonos One stereo pair. Standard buffering measured 249 and 243 ms in the same session. All 32 calibration pulses arrived across those four short runs. Start with standard adaptive buffering, or try **Buffering → Lower latency (experimental)** when responsiveness matters. [Measurements and method](experiments/README.md)
 
 [Download for Apple silicon](https://github.com/newtonlorenz/roomwave/releases/latest) · macOS 14.2 or newer · Open source under MIT
 
@@ -22,6 +22,8 @@ The downloadable build uses local ad-hoc code signatures. Gatekeeper may require
 ## Audio and buffering
 
 Set the default output device to 48,000 Hz stereo in Audio MIDI Setup. Roomwave requests native floating-point audio from Core Audio, converts it to 16-bit stereo PCM without resampling, and sends 10 ms blocks. During warm-up it sends a very quiet keepalive and drains part of the speaker’s startup buffer before switching to live audio. The speaker still controls its playback clock and part of the delay.
+
+**Lower latency (experimental)** starts with 400 ms trim and a 40 ms local cushion. On instability it steps back to standard buffering. Automatic reconnection also uses adaptive buffering.
 
 **Adaptive** starts with the lab’s 350 ms startup trim and 80 ms local cushion on a new room. Repeated underruns, overflows or transport stalls trigger a more conservative restart. After two clean minutes on a downgraded setting, Roomwave remembers a 25 ms increase in trim for the next connection, up to 350 ms. **Conservative** starts with zero trim and a 120 ms cushion. The trim setting describes how much startup buffering Roomwave tries to remove. It is not a measurement of listening delay.
 
@@ -57,8 +59,8 @@ Turn off **Open at login** if enabled, choose **Quit Roomwave**, then move Roomw
 
 ## Verification
 
-The original 48 kHz prototype measured **241.6 ms median capture-to-microphone delay** on a Sonos One stereo pair, with five matched calibration pulses. The listener confirmed clean playback. This is a prototype measurement on one setup. The packaged app has no independently measured latency figure.
+The original 48 kHz prototype measured **241.6 ms median capture-to-microphone delay** on a Sonos One stereo pair, with five matched calibration pulses. The listener confirmed clean playback. This is a prototype measurement on one setup. The 0.2.0 engine was tested separately in the acoustic trials linked above.
 
-The Mac Studio checks covered room discovery, read-only volume on the real stereo pair, byte-for-byte conversion against the lab across 960,000 samples, and the compiled menu controls. Automated tests exercised changing topology during an actual HTTP stream with a simulated speaker, wake notifications, source takeover and retry exhaustion. An installed Apple silicon release build streamed 525 live blocks from its bundled native capture helper to a local test receiver, with zero underruns and zero dropped blocks. The helper captured only a silent test player during this check. The real stereo pair continued playing its existing source. Physical sleep, speaker reboot, login at sign-in and Intel hardware remain untested.
+The 0.1.0 Mac Studio checks covered room discovery, read-only volume on the real stereo pair, byte-for-byte conversion against the lab across 960,000 samples, and the compiled menu controls. Automated tests exercised changing topology during an actual HTTP stream with a simulated speaker, wake notifications, source takeover and retry exhaustion. An installed Apple silicon release build streamed 525 live blocks from its bundled native capture helper to a local test receiver, with zero underruns and zero dropped blocks. The helper captured only a silent test player during this check. The real stereo pair continued playing its existing source. Physical sleep, speaker reboot, login at sign-in and Intel hardware remain untested.
 
 Roomwave is independent of Sonos. [Licence](LICENSE)

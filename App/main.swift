@@ -1,6 +1,18 @@
 import AppKit
 import ServiceManagement
 
+private enum BufferProfile: String, CaseIterable {
+    case adaptive, stable, fast
+
+    var title: String {
+        switch self {
+        case .adaptive: return "Adaptive"
+        case .stable: return "Conservative"
+        case .fast: return "Lower latency (experimental)"
+        }
+    }
+}
+
 private struct Room: Decodable {
     let id: String
     let name: String
@@ -47,7 +59,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var rooms = [Room]()
     private var selected: String? { defaults.string(forKey: "room") }
-    private var adaptive: Bool { defaults.object(forKey: "adaptive") as? Bool ?? true }
+    private var bufferProfile: BufferProfile {
+        if let saved = defaults.string(forKey: "bufferProfile"), let profile = BufferProfile(rawValue: saved) {
+            return profile
+        }
+        // Earlier releases stored Adaptive/Conservative as a boolean.
+        return defaults.object(forKey: "adaptive") as? Bool == false ? .stable : .adaptive
+    }
     private var status = "Disconnected"
     private var scanning = false
     private var discoveryNote: String?
@@ -146,10 +164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         options.autoenablesItems = false
         profiles.submenu = options
         profiles.isEnabled = !active
-        for (title, value) in [("Adaptive", true), ("Conservative", false)] {
-            let option = row(title, #selector(profile(_:)), in: options)
-            option.representedObject = value
-            option.state = value == adaptive ? .on : .off
+        for profile in BufferProfile.allCases {
+            let option = row(profile.title, #selector(selectProfile(_:)), in: options)
+            option.representedObject = profile.rawValue
+            option.state = profile == bufferProfile ? .on : .off
         }
         let login = row("Open at login", #selector(toggleLogin))
         switch SMAppService.mainApp.status {
@@ -214,9 +232,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func profile(_ sender: NSMenuItem) {
-        guard intent == nil, engine == nil, let value = sender.representedObject as? Bool else { return }
-        defaults.set(value, forKey: "adaptive")
+    @objc private func selectProfile(_ sender: NSMenuItem) {
+        guard intent == nil, engine == nil, let value = sender.representedObject as? String,
+              let profile = BufferProfile(rawValue: value) else { return }
+        defaults.set(profile.rawValue, forKey: "bufferProfile")
+        if profile != .fast { defaults.set(profile == .adaptive, forKey: "adaptive") }
         render()
     }
 
@@ -251,9 +271,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let tap = Bundle.main.resourceURL?.appendingPathComponent("audiotee") else {
             finish("Capture helper missing"); return
         }
-        var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", adaptive ? "adaptive" : "stable"]
+        let profile: BufferProfile = recovering && bufferProfile == .fast ? .adaptive : bufferProfile
+        var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", profile.rawValue]
         if recovering { arguments.append("--recover") }
-        if adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
+        if profile == .adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
             arguments += ["--trim-ms", String(trim)]
         }
         do {
@@ -269,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     while let delimiter = pending.firstIndex(of: 10) {
                         let line = Data(pending[..<delimiter])
                         pending.removeSubrange(...delimiter)
-                        DispatchQueue.main.async { self?.event(line, from: process, room: room) }
+                        DispatchQueue.main.async { self?.event(line, from: process, room: room, profile: profile) }
                     }
                     if pending.count > 16384 { pending.removeAll() }
                 }
@@ -281,15 +302,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func event(_ line: Data, from process: Process, room: String) {
+    private func event(_ line: Data, from process: Process, room: String, profile: BufferProfile) {
         guard engine === process, intent == room, !interruptedForSleep,
               let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let kind = json["event"] as? String else { return }
         switch kind {
         case "live_ready", "adaptive_trim":
-            status = "Connected"
+            status = bufferProfile == .fast && profile == .adaptive ? "Connected · adaptive recovery" : "Connected"
             saveTrim?.cancel()
-            if adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
+            if profile == .adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
                 // A short-lived stream is poor evidence for remembering a setting.
                 let save = DispatchWorkItem { [weak self] in
                     guard let self, self.engine === process, self.intent == room else { return }

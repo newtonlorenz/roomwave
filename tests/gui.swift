@@ -32,8 +32,10 @@ func runGuiChecks(on delegate: AppDelegate) {
         return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
     }
 
+    defaults.set(false, forKey: "adaptive")
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     expect("Room discovery") { root.item(withTitle: "Choose a room")?.submenu?.item(withTitle: "Studio fixture") != nil }
+    precondition(root.item(withTitle: "Buffering")?.submenu?.item(withTitle: "Conservative")?.state == .on)
     precondition(defaults.string(forKey: "room") == nil && root.item(withTitle: "Connect")?.isEnabled == false)
     activate("Studio fixture", in: root.item(withTitle: "Choose a room")!.submenu!)
     expect("Volume read") {
@@ -67,10 +69,25 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(runs.last?.suffix(2) == ["--trim-ms", "225"])
     precondition(runs.count == 3 && !runs[0].contains("--recover") && !runs[1].contains("--recover") && runs[2].contains("--recover"))
 
+    activate("Lower latency (experimental)", in: root.item(withTitle: "Buffering")!.submenu!)
+    precondition(defaults.string(forKey: "bufferProfile") == "fast")
+    defaults.set(["test-room": 175], forKey: "trimByRoom")
+    mode("live")
+    activate("Connect", in: root)
+    expect("Fast manual connect") { root.items.first?.title == "Connected" }
+    precondition(arguments().last?.suffix(2) == ["--profile", "fast"])
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Fast wake falls back to adaptive") { root.items.first?.title == "Connected · adaptive recovery" }
+    let recovered = arguments().last!
+    precondition(recovered.suffix(5) == ["--profile", "adaptive", "--recover", "--trim-ms", "175"])
+    activate("Disconnect", in: root)
+    expect("Manual disconnect") { root.items.first?.title == "Disconnected" }
+    activate("Adaptive", in: root.item(withTitle: "Buffering")!.submenu!)
     mode("transient")
     activate("Connect", in: root)
     expect("Recovery budget exhausted") { root.items.first?.title == "Room unavailable · reconnect manually" }
     runs = arguments()
-    precondition(runs.count == 7 && !runs[3].contains("--recover") && runs[4...].allSatisfy { $0.contains("--recover") })
+    precondition(runs.count == 9 && !runs[5].contains("--recover") && runs[6...].allSatisfy { $0.contains("--recover") })
     print("GUI checks passed: discovery, selection, volume, connect, disconnect, wake, ownership and retry budget.")
 }

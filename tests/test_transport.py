@@ -19,7 +19,18 @@ class AudioTests(unittest.TestCase):
     def test_float_pcm_preserves_stereo_and_saturates(self):
         floats = [0, 1, -1, .5, -.5, float("nan"), 2, -2, float("inf")]
         self.assertEqual(list(array.array("h", bridge.pcm16(array.array("f", floats).tobytes()))),
-                         [0, 32767, -32767, 16384, -16384, 0, 32767, -32767, 32767])
+                         [0, 32767, -32768, 16384, -16384, 0, 32767, -32768, 32767])
+
+    def test_all_pcm16_values_survive_float_capture(self):
+        codes = array.array("h", range(-32768, 32768))
+        samples = array.array("f", (code / 32768 for code in codes))
+        self.assertEqual(bridge.pcm16(samples.tobytes()), codes.tobytes())
+
+    def test_fast_profile_reverts_to_standard_cushion_on_recovery(self):
+        self.assertEqual(bridge.initial_buffer("fast", 350, False), (400, 4))
+        self.assertEqual(bridge.initial_buffer("fast", 350, True), (350, 8))
+        self.assertEqual(bridge.initial_buffer("adaptive", 200, False), (200, 8))
+        self.assertEqual(bridge.initial_buffer("stable", 350, False), (0, 12))
 
     def test_wav_description(self):
         header = struct.unpack("<4sI4s4sIHHIIHH4sI", bridge.HEADER)

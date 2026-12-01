@@ -57,12 +57,12 @@ class SpeakerStopped(SourceChanged):
 
 
 def pcm16(raw):
-    """Match the original float32 multiply and nearest-even quantisation exactly."""
+    """Quantise native float32 to signed PCM, preserving the full 16-bit grid."""
     samples = array.array("f", raw)
-    # macOS on Intel and Apple Silicon is little endian.
-    scaled = array.array("f", (0.0 if math.isnan(x) else max(-1, min(1, x)) * 32767
-                               for x in samples))
-    return array.array("h", map(round, scaled)).tobytes()
+    # Both macOS architectures are little endian. Power-of-two scaling is exact.
+    return array.array("h", (0 if math.isnan(x) else
+                             round(max(-1.0, min(32767 / 32768, x)) * 32768)
+                             for x in samples)).tobytes()
 
 
 class Capture:
@@ -345,7 +345,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
             emit("adaptive_trim", trim_ms=stream.trim + 25)
             clean_since = float("inf")
         last_glitches = glitches
-        unstable = args.profile == "adaptive" and glitches - errors >= 3
+        unstable = args.profile != "stable" and glitches - errors >= 3
         disconnected = not stream.active and now - max(attempt, stream.last_write) > 5
         stalled = stream.active and now - stream.last_write > 3
         if not (unstable or disconnected or stalled):
@@ -359,7 +359,8 @@ def supervise(args, target, cap, stream, url, previous, stop):
         with stream.lock:
             stream.generation += 1
             stream.active = stream.live = False
-            stream.trim = min(stream.trim, 200 if retries == 1 else 0)
+            fallback_trim = 350 if args.profile == "fast" else 200
+            stream.trim = min(stream.trim, fallback_trim if retries == 1 else 0)
             stream.cushion = min(16, stream.cushion + 4)
         emit("reconnecting", attempt=retries, trim_ms=stream.trim)
         target.verify()
@@ -375,6 +376,14 @@ def supervise(args, target, cap, stream, url, previous, stop):
         attempt = time.monotonic()
 
 
+def initial_buffer(profile, trim_ms, recovering):
+    if profile == "stable":
+        return 0, 12
+    if profile == "fast" and not recovering:
+        return 400, 4
+    return trim_ms, 8
+
+
 def run(args, target, stop):
     target.verify()
     if stop.is_set():
@@ -387,8 +396,7 @@ def run(args, target, stop):
         previous = None
     if args.recover and not can_recover(target, previous):
         raise SourceChanged()
-    trim = 0 if args.profile == "stable" else args.trim_ms
-    cushion = 12 if args.profile == "stable" else 8
+    trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover)
     with contextlib.ExitStack() as stack:
         cap = Capture(args)
         stack.callback(cap.close)
@@ -437,7 +445,7 @@ def main():
     parser.add_argument("command", choices=["run"])
     parser.add_argument("--room", required=True)
     parser.add_argument("--tap", required=True, type=Path)
-    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable"])
+    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast"])
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 351, 25))
     parser.add_argument("--test-pid", type=int)
     parser.add_argument("--monitor-local", action="store_true")

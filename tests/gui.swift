@@ -32,11 +32,15 @@ func runGuiChecks(on delegate: AppDelegate) {
         return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
     }
 
+    let standard = "Standard (16-bit WAV)"
+    let higher = "Higher resolution (24-bit WAV, experimental)"
+    defaults.set(["other-room": "wav24"], forKey: "formatByRoom")
     defaults.set(false, forKey: "adaptive")
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     expect("Room discovery") { root.item(withTitle: "Choose a room")?.submenu?.item(withTitle: "Studio fixture") != nil }
     precondition(root.item(withTitle: "Buffering")?.submenu?.item(withTitle: "Conservative")?.state == .on)
     precondition(defaults.string(forKey: "room") == nil && root.item(withTitle: "Connect")?.isEnabled == false)
+    precondition(root.item(withTitle: "Audio format")?.isEnabled == false)
     activate("Studio fixture", in: root.item(withTitle: "Choose a room")!.submenu!)
     expect("Volume read") {
         root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }
@@ -53,6 +57,7 @@ func runGuiChecks(on delegate: AppDelegate) {
         root.items.compactMap { ($0.view as? NSStackView)?.arrangedSubviews.last as? NSSlider }
             .contains { $0.isEnabled && $0.integerValue == 15 }
     }
+    precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: standard)?.state == .on)
     mode("transient")
     activate("Connect", in: root)
     expect("First retry") { root.items.first?.title == "Retry 1 of 3 in 2s" }
@@ -89,5 +94,27 @@ func runGuiChecks(on delegate: AppDelegate) {
     expect("Recovery budget exhausted") { root.items.first?.title == "Room unavailable · reconnect manually" }
     runs = arguments()
     precondition(runs.count == 9 && !runs[5].contains("--recover") && runs[6...].allSatisfy { $0.contains("--recover") })
-    print("GUI checks passed: discovery, selection, volume, connect, disconnect, wake, ownership and retry budget.")
+    precondition(runs.allSatisfy { !$0.contains("--format") })
+    activate(higher, in: root.item(withTitle: "Audio format")!.submenu!)
+    precondition(defaults.dictionary(forKey: "formatByRoom")?["test-room"] as? String == "wav24")
+    precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: higher)?.state == .on)
+    mode("live")
+    activate("Connect", in: root)
+    expect("Manual higher resolution") { root.items.first?.title == "Connected · 24-bit WAV" }
+    precondition(root.item(withTitle: "Audio format")?.isEnabled == false)
+    let manual = arguments().last!
+    let index = manual.firstIndex(of: "--format")!
+    precondition(manual[index + 1] == "wav24" && !manual.contains("--recover"))
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Recovery displays negotiated standard format") { root.items.first?.title == "Connected · 16-bit WAV recovery" }
+    let standardRecovery = arguments().last!
+    precondition(standardRecovery.contains("--recover") && !standardRecovery.contains("--format"))
+    activate("Disconnect", in: root)
+    expect("Stop higher-resolution test") { root.items.first?.title == "Disconnected" }
+    precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: higher)?.state == .on)
+    activate(standard, in: root.item(withTitle: "Audio format")!.submenu!)
+    precondition(defaults.dictionary(forKey: "formatByRoom")?["other-room"] as? String == "wav24")
+    precondition(defaults.dictionary(forKey: "formatByRoom")?["test-room"] as? String == "wav16")
+    print("GUI checks passed: room, volume, profiles, per-room format, manual connect, recovery format, ownership and retry budget.")
 }

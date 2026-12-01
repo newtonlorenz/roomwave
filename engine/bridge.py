@@ -4,11 +4,13 @@ import argparse
 import array
 import collections
 import contextlib
+from dataclasses import dataclass
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
+from typing import Callable, Sequence
 import random
 import secrets
 import signal
@@ -23,6 +25,7 @@ from xml.sax.saxutils import escape
 
 RATE = 48000
 FRAMES = 480
+CAPTURE_BYTES = FRAMES * 2 * 4
 BLOCK = FRAMES * 4
 SILENCE = bytes(BLOCK)
 SIZE = (0xffffff00 // BLOCK) * BLOCK
@@ -65,8 +68,47 @@ def pcm16(raw):
                              for x in samples)).tobytes()
 
 
+def pcm24(raw):
+    """Quantise native float32 directly to packed, signed little-endian PCM24."""
+    samples = array.array("f", raw)
+    values = (0 if math.isnan(x) else round(max(-1.0, min(8388607 / 8388608, x)) * 8388608)
+              for x in samples)
+    return b"".join(v.to_bytes(3, "little", signed=True) for v in values)
+
+
+@dataclass(frozen=True)
+class WaveFormat:
+    bits: int
+    encode: Callable[[bytes], bytes]
+    header: bytes
+    silence: bytes
+    noise: Sequence[bytes]
+    blocks: int
+    content_length: int
+
+
+def wave_format(name="wav16"):
+    if name == "wav16":
+        return WaveFormat(16, pcm16, HEADER, SILENCE, NOISE, SIZE // BLOCK, SIZE + len(HEADER))
+    if name != "wav24":
+        raise ConfigurationError("Unknown WAV format")
+    frame_bytes = 6
+    block_bytes = FRAMES * frame_bytes
+    blocks = (0xffffffff - 36) // block_bytes
+    size = blocks * block_bytes
+    header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", size + 36, b"WAVE",
+                         b"fmt ", 16, 1, 2, RATE, RATE * frame_bytes, frame_bytes, 24,
+                         b"data", size)
+    # Equal keepalive amplitude at both depths. Build once per capture session.
+    noise = [b"".join((n * 256).to_bytes(3, "little", signed=True) for n in array.array("h", block))
+             for block in NOISE]
+    return WaveFormat(24, pcm24, header, bytes(block_bytes), noise, blocks, size + len(header))
+
+
 class Capture:
     def __init__(self, args):
+        selected = getattr(args, "format", "wav16")
+        self.wave = wave_format("wav16" if getattr(args, "recover", False) else selected)
         self.queue = collections.deque(maxlen=24)
         self.lock = threading.Lock()
         self.target = 8
@@ -104,9 +146,9 @@ class Capture:
         remainder = bytearray()
         for data in iter(lambda: self.proc.stdout.read(8192), b""):
             remainder.extend(data)
-            while len(remainder) >= BLOCK * 2:
-                block = pcm16(remainder[:BLOCK * 2])
-                del remainder[:BLOCK * 2]
+            while len(remainder) >= CAPTURE_BYTES:
+                block = self.wave.encode(remainder[:CAPTURE_BYTES])
+                del remainder[:CAPTURE_BYTES]
                 with self.lock:
                     if self.live and len(self.queue) == self.queue.maxlen:
                         self.drops += 1
@@ -135,7 +177,7 @@ class Capture:
                 self.sent += 1
                 return self.queue.popleft()
             self.underruns += 1
-            return SILENCE
+            return self.wave.silence
 
     def close(self):
         if self.proc.poll() is None:
@@ -166,11 +208,18 @@ class Stream:
         self.cap, self.target, self.stop = cap, target, stop
         self.trim, self.cushion = trim, cushion
         self.lease = Lease()
-        self.route = "/" + secrets.token_urlsafe(24) + "/stream.raw"
+        suffix = "/stream.wav" if self.wave.bits == 24 else "/stream.raw"
+        self.route = "/" + secrets.token_urlsafe(24) + suffix
         self.lock = threading.Lock()
         self.generation = 0
         self.active = self.live = False
         self.last_write = 0
+
+    @property
+    def wave(self):
+        # Synthetic capture sources may implement just the block queue interface.
+        wave = getattr(self.cap, "wave", None)
+        return wave if isinstance(wave, WaveFormat) else wave_format()
 
     def allowed(self, address, path):
         return (address == self.target.ip and path == self.route and
@@ -188,7 +237,7 @@ class Stream:
             handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             handler.connection.settimeout(1)
             handler.headers_for_wave(head=False)
-            handler.wfile.write(HEADER)
+            handler.wfile.write(self.wave.header)
             self.pace(handler.wfile, own)
         except OSError:
             pass
@@ -201,12 +250,13 @@ class Stream:
                         self.cap.live = False
 
     def pace(self, writer, own):
+        wave = self.wave
         trim = self.trim
         first = min(trim, 200) // 5
         second = (trim - min(trim, 200)) // 5
         start = time.monotonic()
         extra = drift = 0.0
-        for k in range(SIZE // BLOCK):
+        for k in range(wave.blocks):
             if 100 <= k < 100 + first or 200 <= k < 200 + second:
                 extra += .005
             if k > 260:
@@ -221,9 +271,10 @@ class Stream:
                 if k == 260:
                     self.cap.start_live(self.cushion)
                     self.live = True
-                    emit("live_ready", trim_ms=trim, cushion_ms=self.cushion * 10)
-                block = self.cap.take() if k >= 260 else SILENCE
-            writer.write(NOISE[k % len(NOISE)] if block == SILENCE else block)
+                    emit("live_ready", trim_ms=trim, cushion_ms=self.cushion * 10,
+                         format=f"wav{wave.bits}")
+                block = self.cap.take() if k >= 260 else wave.silence
+            writer.write(wave.noise[k % len(wave.noise)] if block == wave.silence else block)
             self.last_write = time.monotonic()
 
 
@@ -236,7 +287,10 @@ def handler_for(stream):
         def headers_for_wave(self, head):
             self.send_response(200)
             self.send_header("Content-Type", "audio/vnd.wave;codec=1")
-            self.send_header("Content-Length", str(0 if head else SIZE + 44))
+            # Keep the original probe response for WAV16. WAV24 declares
+            # the full resource length for both GET and HEAD.
+            length = 0 if head and stream.wave.bits == 16 else stream.wave.content_length
+            self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "none")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -265,13 +319,13 @@ class RoomServer(ThreadingHTTPServer):
         return address[0] == self.room_ip
 
 
-def metadata(url):
+def metadata(url, protocol="http-get:*:audio/wav:DLNA.ORG_PN=WAV;DLNA.ORG_OP=01;DLNA.ORG_CI=0;"
+                           "DLNA.ORG_FLAGS=03700000000000000000000000000000"):
     return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
             '<item id="1" parentID="0" restricted="0"><dc:title>Roomwave Live</dc:title>'
             '<dc:creator>Roomwave</dc:creator><upnp:class>object.item.audioItem.musicTrack</upnp:class>'
-            '<res protocolInfo="http-get:*:audio/wav:DLNA.ORG_PN=WAV;DLNA.ORG_OP=01;DLNA.ORG_CI=0;'
-            'DLNA.ORG_FLAGS=03700000000000000000000000000000">' + escape(url) + '</res></item></DIDL-Lite>')
+            '<res protocolInfo="' + protocol + '">' + escape(url) + '</res></item></DIDL-Lite>')
 
 
 def owned(target, url):
@@ -301,13 +355,24 @@ def supervise(args, target, cap, stream, url, previous, stop):
         return
     # Renderers may probe with HEAD/GET before SetAVTransportURI returns.
     stream.lease.renew()
-    target.av("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=metadata(url))
+    # The generic WAV/PCM descriptor also covers packed 24-bit samples.
+    didl = metadata(url, "http-get:*:audio/wav:*") if stream.wave.bits == 24 else metadata(url)
+    def start_action(action, **fields):
+        try:
+            target.av(action, **fields)
+        except OSError as exc:
+            if stream.wave.bits == 24:
+                raise RuntimeError("The speaker could not start 24-bit WAV. "
+                                   "Recovery uses 16-bit WAV. " + str(exc)) from exc
+            raise
+
+    start_action("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=didl)
     remember(STATE / "last-session.json", dict(room=args.room, uri=url))
     target.verify()
     if stop.is_set() or not owned(target, url):
         return
     stream.lease.renew()
-    target.av("Play", Speed="1")
+    start_action("Play", Speed="1")
     begin = attempt = time.monotonic()
     was_live = False
     retries = errors = last_glitches = 0
@@ -350,8 +415,14 @@ def supervise(args, target, cap, stream, url, previous, stop):
         stalled = stream.active and now - stream.last_write > 3
         if not (unstable or disconnected or stalled):
             if not stream.live and now - attempt > 16:
+                if stream.wave.bits == 24:
+                    raise RuntimeError("The speaker did not open 24-bit WAV. Recovery uses 16-bit WAV.")
                 raise RuntimeError("The speaker did not open a playable stream.")
             continue
+        # A new bit depth requires a new URI and capture format. End this session
+        # and let the bounded supervisor start a fresh WAV16 capture after cleanup.
+        if stream.wave.bits == 24:
+            raise RuntimeError("The 24-bit stream was interrupted. Recovery uses 16-bit WAV.")
         if retries >= 2:
             raise RuntimeError("The stream remained unstable after two recovery attempts.")
         retries += 1
@@ -376,11 +447,11 @@ def supervise(args, target, cap, stream, url, previous, stop):
         attempt = time.monotonic()
 
 
-def initial_buffer(profile, trim_ms, recovering):
+def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
     if profile == "stable":
         return 0, 12
     if profile == "fast" and not recovering:
-        return 400, 4
+        return (350 if audio_format == "wav24" else 400), 4
     return trim_ms, 8
 
 
@@ -396,7 +467,7 @@ def run(args, target, stop):
         previous = None
     if args.recover and not can_recover(target, previous):
         raise SourceChanged()
-    trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover)
+    trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover, getattr(args, "format", "wav16"))
     with contextlib.ExitStack() as stack:
         cap = Capture(args)
         stack.callback(cap.close)
@@ -446,6 +517,8 @@ def main():
     parser.add_argument("--room", required=True)
     parser.add_argument("--tap", required=True, type=Path)
     parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast"])
+    parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16",
+                        help="Stereo PCM precision; automatic recovery uses compatible WAV16")
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 351, 25))
     parser.add_argument("--test-pid", type=int)
     parser.add_argument("--monitor-local", action="store_true")

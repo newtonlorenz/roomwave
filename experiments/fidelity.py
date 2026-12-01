@@ -107,10 +107,27 @@ def display(value):
     return "    n/a" if value is None else f"{value:7.2f}"
 
 
+def check_24bit_grid():
+    """Verify every signed 24-bit integer through the production wire converter."""
+    scale = 1 << 23
+    for start in range(-scale, scale, 8192):
+        codes = range(start, start + 8192)
+        samples = array.array("f", (code / scale for code in codes))
+        expected = b"".join(code.to_bytes(3, "little", signed=True) for code in codes)
+        if bridge.pcm24(samples.tobytes()) != expected:
+            raise RuntimeError(f"PCM24 conversion mismatch in block starting at {start}")
+    return scale * 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit all measured values as JSON")
+    parser.add_argument("--check-24bit-grid", action="store_true", help="test every signed 24-bit code")
     args = parser.parse_args()
+    if args.check_24bit_grid:
+        count = check_24bit_grid()
+        print(json.dumps({"exact_24bit_codes": count}) if args.json else f"{count:,} PCM24 codes preserved")
+        return
     measured = run()
     if args.json:
         print(json.dumps(measured, indent=2, allow_nan=False))

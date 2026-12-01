@@ -13,6 +13,24 @@ private enum BufferProfile: String, CaseIterable {
     }
 }
 
+private enum AudioFormat: String, CaseIterable {
+    case standard = "wav16"
+    case higherResolution = "wav24"
+
+    var title: String {
+        switch self {
+        case .standard: return "Standard (16-bit WAV)"
+        case .higherResolution: return "Higher resolution (24-bit WAV, experimental)"
+        }
+    }
+
+    static func preference(for room: String?, in defaults: UserDefaults) -> Self {
+        guard let room, let value = defaults.dictionary(forKey: "formatByRoom")?[room] as? String
+        else { return .standard }
+        return Self(rawValue: value) ?? .standard
+    }
+}
+
 private struct Room: Decodable {
     let id: String
     let name: String
@@ -73,6 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var volumeBusy = false
     private var volumeVersion = 0
 
+    private var activeFormat: AudioFormat?
     private var engine: Process?
     private var intent: String?
     private var retry: DispatchWorkItem?
@@ -159,6 +178,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(sliderItem)
         menu.addItem(.separator())
 
+        let formats = row("Audio format")
+        let formatOptions = NSMenu()
+        formatOptions.autoenablesItems = false
+        formats.submenu = formatOptions
+        formats.isEnabled = !active && selected != nil
+        let preferred = AudioFormat.preference(for: selected, in: defaults)
+        for format in AudioFormat.allCases {
+            let option = row(format.title, #selector(selectFormat(_:)), in: formatOptions)
+            option.representedObject = format.rawValue
+            option.state = format == preferred ? .on : .off
+        }
+
         let profiles = row("Buffering")
         let options = NSMenu()
         options.autoenablesItems = false
@@ -232,6 +263,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func selectFormat(_ sender: NSMenuItem) {
+        guard intent == nil, engine == nil, let room = selected,
+              let value = sender.representedObject as? String, let format = AudioFormat(rawValue: value)
+        else { return }
+        var values = defaults.dictionary(forKey: "formatByRoom") ?? [:]
+        values[room] = format.rawValue
+        defaults.set(values, forKey: "formatByRoom")
+        render()
+    }
+
     @objc private func selectProfile(_ sender: NSMenuItem) {
         guard intent == nil, engine == nil, let value = sender.representedObject as? String,
               let profile = BufferProfile(rawValue: value) else { return }
@@ -266,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard engine == nil, intent == room, !sleeping, !needsQuit else { return }
         retry = nil
         engineError = nil
+        activeFormat = nil
         status = recovering ? "Reconnecting…" : "Connecting…"
         render()
         guard let tap = Bundle.main.resourceURL?.appendingPathComponent("audiotee") else {
@@ -273,6 +315,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let profile: BufferProfile = recovering && bufferProfile == .fast ? .adaptive : bufferProfile
         var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", profile.rawValue]
+        let preferred = AudioFormat.preference(for: room, in: defaults)
+        let requestedFormat: AudioFormat = recovering ? .standard : preferred
+        if requestedFormat == .higherResolution { arguments += ["--format", requestedFormat.rawValue] }
         if recovering { arguments.append("--recover") }
         if profile == .adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
             arguments += ["--trim-ms", String(trim)]
@@ -290,7 +335,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     while let delimiter = pending.firstIndex(of: 10) {
                         let line = Data(pending[..<delimiter])
                         pending.removeSubrange(...delimiter)
-                        DispatchQueue.main.async { self?.event(line, from: process, room: room, profile: profile) }
+                        DispatchQueue.main.async { self?.event(line, from: process, room: room,
+                                                               profile: profile, requestedFormat: requestedFormat) }
                     }
                     if pending.count > 16384 { pending.removeAll() }
                 }
@@ -302,13 +348,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func event(_ line: Data, from process: Process, room: String, profile: BufferProfile) {
+    private func event(_ line: Data, from process: Process, room: String, profile: BufferProfile,
+                       requestedFormat: AudioFormat) {
         guard engine === process, intent == room, !interruptedForSleep,
               let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let kind = json["event"] as? String else { return }
         switch kind {
         case "live_ready", "adaptive_trim":
-            status = bufferProfile == .fast && profile == .adaptive ? "Connected · adaptive recovery" : "Connected"
+            if kind == "live_ready" {
+                activeFormat = (json["format"] as? String).flatMap(AudioFormat.init(rawValue:)) ?? requestedFormat
+            }
+            status = "Connected"
+            if activeFormat == .higherResolution {
+                status += " · 24-bit WAV"
+            } else if activeFormat == .standard && AudioFormat.preference(for: room, in: defaults) == .higherResolution {
+                status += " · 16-bit WAV recovery"
+            }
+            if bufferProfile == .fast && profile == .adaptive { status += " · adaptive recovery" }
             saveTrim?.cancel()
             if profile == .adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
                 // A short-lived stream is poor evidence for remembering a setting.

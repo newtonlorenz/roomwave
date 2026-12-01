@@ -72,14 +72,42 @@ def trial(cushion, scenario, seconds):
         argv = [sys.executable, str(Path(__file__).resolve()), "--synthetic-tap", scenario]
         shim.write_text("#!/bin/sh\nexec " + " ".join(map(shlex.quote, argv)) + "\n")
         shim.chmod(0o700)
-        cap = bridge.Capture(SimpleNamespace(tap=shim, test_pid=None, monitor_local=True))
-        stack.callback(cap.close)
+        pump_done = threading.Event()
+        metadata_done = threading.Event()
+
+        class TrialCapture(bridge.Capture):
+            def pump(self):
+                try:
+                    super().pump()
+                finally:
+                    pump_done.set()
+
+            def metadata(self):
+                try:
+                    super().metadata()
+                finally:
+                    metadata_done.set()
+
+        cap = TrialCapture(SimpleNamespace(tap=shim, test_pid=None, monitor_local=True))
+
+        def close_capture():
+            cap.close()
+            # Termination closes both pipe writers. Let the readers see EOF
+            # before releasing their descriptors or restoring trial patches.
+            if not pump_done.wait(2) or not metadata_done.wait(2):
+                raise RuntimeError("Synthetic capture readers did not finish")
+            cap.proc.stdout.close()
+            cap.proc.stderr.close()
+        stack.callback(close_capture)
         if not cap.ready.wait(4):
             raise RuntimeError("The synthetic capture helper produced no audio")
         local = "127.0.0.1"
         stream = bridge.Stream(cap, SimpleNamespace(ip=local), stop, trim=350, cushion=cushion // 10)
         server = bridge.RoomServer((local, 0), bridge.handler_for(stream))
         server.room_ip = local
+        # server_close joins request handlers only in non-daemon mode. Wait for
+        # their final pacing counters before releasing capture and returning.
+        server.daemon_threads = False
         stack.callback(server.server_close)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025}, daemon=True).start()
         stack.callback(server.shutdown)
@@ -96,6 +124,7 @@ def trial(cushion, scenario, seconds):
         stack.callback(conn.close)
         conn.request("GET", stream.route)
         response = conn.getresponse()
+        stack.callback(response.close)
         if response.status != 200 or response.read(44) != bridge.HEADER:
             raise RuntimeError("WAV header verification failed")
         previous = None

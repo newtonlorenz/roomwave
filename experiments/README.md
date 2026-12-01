@@ -2,6 +2,8 @@
 
 The lower-latency profile was chosen from capture-to-microphone measurements on a Mac Studio and a Sonos One stereo pair. Each run used eight irregularly spaced 1,373 Hz pulses. The Mac muted local playback from the test process and the microphone reported detection times. Latency starts when a 10 ms block reaches the capture process. It includes the sender queue, LAN, speaker buffering and acoustic path. The detector resolves on roughly 10 ms windows. These short trials establish responsiveness on this setup. They do not measure music quality or long-session stability.
 
+See the [0.3.0 transport and fidelity trials](transport-trials.md) for packed 24-bit WAV, alternate sender clocks, live silence and FLAC startup framing.
+
 ## Acoustic trials
 
 | Format | Startup trim | Local cushion | Pulses matched | Median capture to microphone |
@@ -27,7 +29,7 @@ All four standard and lower-latency WAV runs had zero sender underruns and zero 
 - **Buffer headroom.** Short loopback trials exercised the production capture and HTTP paths under synthetic capture stalls. At 25 ms periodic stalls, the 80/40/20 ms cushions had 0/1/8 underruns across 1,200 live blocks each. At 70 ms stalls those counts rose to 2/14/21. A 60 ms exploratory cushion had 0 and 9 respectively. An underrun substitutes a 10 ms keepalive for missing audio. Loopback timings exclude the speaker.
 - **PCM accuracy.** With the previous scaling, 32,785 of 65,536 signed 16-bit values survived a float round trip exactly. Power-of-two scaling plus saturation preserved all 65,536. On a −3 dBFS 997 Hz tone this reduced RMS conversion error from −95.09 to −101.13 dBFS. These figures describe digital conversion only.
 - **Dither.** Seeded triangular dither recovered a −100 dBFS tone that nearest rounding quantised to silence, but added approximately −96 dBFS RMS noise to silence. Roomwave uses the full-range nearest converter and preserves its existing silent-stream keepalive.
-- **24-bit FLAC.** The experimental encoder accepts native floats directly and feeds 24-bit samples to libFLAC. Each local round trip reproduced the quantised samples exactly. In three four-second trials with 480-sample frames, steady encoding took a median of about 10 ms from input submission to encoded output availability. Decoder and speaker buffering add to that time. The release includes the 16-bit WAV engine. FLAC remains a source-only experiment.
+- **24-bit FLAC.** The experimental encoder accepts native floats directly and feeds 24-bit samples to libFLAC. Each local round trip reproduced the quantised samples exactly. In three four-second trials with 480-sample frames, steady encoding took a median of about 10 ms from input submission to encoded output availability. Decoder and speaker buffering add to that time. Version 0.2.0 includes the 16-bit WAV engine. FLAC remains a source-only experiment.
 
 Run the offline experiments from the project root. Only the FLAC comparison needs external tools (FFmpeg including ffprobe, the flac CLI, stdbuf for the CLI decoder, and libFLAC for its native backend).
 

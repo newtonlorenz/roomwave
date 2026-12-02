@@ -6,7 +6,7 @@ Play a track in your music app, open a mix in your browser or put on a podcast. 
 
 Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz stereo over your LAN. Choose standard 16-bit WAV or enable experimental 24-bit playback for a room. Roomwave trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
 
-**Hear your Mac through your Sonos in about 140 ms.** On a Mac Studio and a Sonos One stereo pair, the 0.4.1 release measured **138.7 ms in 24-bit Minimum delay** from native capture to sound at the microphone. All 32 tones matched and passed a within-tone continuity check. The first audible calibration pip arrived about **2.62 seconds** after room discovery, down from about **3.59 seconds** with the previous startup schedule. [Startup, latency and CPU measurements](experiments/startup.md)
+**Measured at about 140 ms from Mac capture to speaker sound.** On a Mac Studio and a Sonos One stereo pair, the 0.4.1 release measured **138.7 ms** in 24-bit Minimum delay. All 32 tones matched and passed a within-tone continuity check. The first calibration pip arrived about **2.62 seconds** after room discovery, down from 3.59 seconds. Later trials reached 118.7 ms on the same pair with dips inside 11 of 32 tones. Playback delay and continuity vary between connections. [Release measurements](experiments/startup.md) · [Testing the 118 ms setting](experiments/stability.md)
 
 [Read the 24-bit and latency experiments](experiments/transport-trials.md)
 

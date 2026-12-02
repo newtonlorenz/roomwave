@@ -8,6 +8,8 @@ The [0.4.0 Minimum delay measurements](minimum-delay.md) cover 5 ms capture, the
 
 The [0.4.1 startup and CPU trials](startup.md) measure the first audible sound, interruptions within calibration tones and running sender CPU on identical PCM.
 
+[Can a 24-bit stereo pair hold 118 ms?](stability.md) covers repeated connections, microphone continuity, and checks from captured PCM to HTTP.
+
 ## Acoustic trials
 
 | Format | Startup trim | Local cushion | Pulses matched | Median capture to microphone |
@@ -58,5 +60,7 @@ python3 experiments/acoustic.py --room '<chosen room ID>' \
   --tap ~/Applications/Roomwave.app/Contents/Resources/audiotee \
   --meter build/roomwave-meter --trim-ms 400 --cushion-ms 40
 ```
+
+The JSON field `complete` retains the historical onset and sender-health checks. `single_run_evidence.passed` additionally requires exactly the expected microphone detections, continuous measured pulse cores and every requested wire stage. For native PCM24, the transport check accepts exact converted capture or a verified idle keepalive under the standard sender policy. With `--source-pcm`, separate checks require exact generated-file bytes across the compared span and coverage of all live frames. Startup and socket-service probes must also return their requested evidence. Each check describes one synthetic run on the measured setup. The optional envelope estimate is reported separately.
 
 Use the same volume and microphone position for each run. Include a standard-profile run before and after the candidate. Compare counts, medians, individual delays, sender drops and underruns. A run with missing pulses, reconnection or no acoustic result cannot establish an improvement. The optional `--format flac24` requires a local libFLAC installation.

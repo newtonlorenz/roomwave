@@ -1,0 +1,1092 @@
+{
+  "sample_rate_hz": 48000,
+  "synthetic_tone_ms": 100,
+  "results": [
+    {
+      "trial": "release-control",
+      "format": "stereo_pcm24_48000",
+      "profile": "immediate",
+      "startup": "product",
+      "trim_ms": 350,
+      "programme_bed": false,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 12,
+      "onsets_matched": 12,
+      "matched_median_ms": 145.4,
+      "matched_range_ms": [
+        132.7,
+        178.7
+      ],
+      "pulse_continuity": {
+        "continuous": 4,
+        "interrupted": 8,
+        "unverified": 4
+      },
+      "sender": {
+        "sent_blocks": 5041,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true
+    },
+    {
+      "trial": "old-118",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": false,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 32,
+      "capture_markers": 32,
+      "mic_detections": 33,
+      "onsets_matched": 32,
+      "matched_median_ms": 130.1,
+      "matched_range_ms": [
+        116.0,
+        166.0
+      ],
+      "pulse_continuity": {
+        "continuous": 8,
+        "interrupted": 24,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 8434,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true
+    },
+    {
+      "trial": "nearby-control",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 370,
+      "programme_bed": false,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 128.2,
+      "matched_range_ms": [
+        122.0,
+        143.3
+      ],
+      "pulse_continuity": {
+        "continuous": 10,
+        "interrupted": 6,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 4858,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true
+    },
+    {
+      "trial": "lead5-380",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 380,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 5,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 15,
+      "onsets_matched": 13,
+      "matched_median_ms": 110.4,
+      "matched_range_ms": [
+        100.4,
+        157.6
+      ],
+      "pulse_continuity": {
+        "continuous": 3,
+        "interrupted": 10,
+        "unverified": 3
+      },
+      "sender": {
+        "sent_blocks": 4804,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "live_chunks": 4804,
+        "contiguous_capture_match": true,
+        "method": "original_5ms_block_digests"
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 1,
+        "interior_gap": 5,
+        "unverified": 10
+      },
+      "http_write_gaps_ms": {
+        "p50": 4.98,
+        "p99": 10.12,
+        "max": 17.23
+      }
+    },
+    {
+      "trial": "bed-375",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 131.0,
+      "matched_range_ms": [
+        114.0,
+        148.0
+      ],
+      "pulse_continuity": {
+        "continuous": 7,
+        "interrupted": 9,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 4854,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "live_chunks": 4854,
+        "contiguous_capture_match": true,
+        "method": "original_5ms_block_digests"
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 1,
+        "unverified": 15
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.12,
+        "p99": 10.87,
+        "max": 14.48
+      }
+    },
+    {
+      "trial": "lead10-385",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 385,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 10,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 14,
+      "onsets_matched": 11,
+      "matched_median_ms": 127.1,
+      "matched_range_ms": [
+        105.1,
+        158.9
+      ],
+      "pulse_continuity": {
+        "continuous": 2,
+        "interrupted": 9,
+        "unverified": 5
+      },
+      "sender": {
+        "sent_blocks": 4845,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "live_chunks": 4845,
+        "contiguous_capture_match": true,
+        "method": "original_5ms_block_digests"
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 3,
+        "interior_gap": 5,
+        "unverified": 8
+      },
+      "http_write_gaps_ms": {
+        "p50": 4.99,
+        "p99": 6.22,
+        "max": 12.12
+      }
+    },
+    {
+      "trial": "release-bed",
+      "format": "stereo_pcm24_48000",
+      "profile": "immediate",
+      "startup": "product",
+      "trim_ms": 350,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 14,
+      "matched_median_ms": 137.9,
+      "matched_range_ms": [
+        130.3,
+        150.1
+      ],
+      "pulse_continuity": {
+        "continuous": 8,
+        "interrupted": 6,
+        "unverified": 2
+      },
+      "sender": {
+        "sent_blocks": 5036,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "live_chunks": 5036,
+        "contiguous_capture_match": true,
+        "method": "original_5ms_block_digests"
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 16
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.11,
+        "p99": 10.87,
+        "max": 13.1
+      }
+    },
+    {
+      "trial": "buffered-reference",
+      "format": "stereo_pcm24_48000",
+      "profile": "stable",
+      "startup": "product",
+      "trim_ms": 0,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 612.3,
+      "matched_range_ms": [
+        607.0,
+        625.0
+      ],
+      "pulse_continuity": {
+        "continuous": 16,
+        "interrupted": 0,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 2470,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "intentional_idle_keepalive",
+        "live_chunks": 2470,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": false,
+        "keepalive_bytes": 676800,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 16
+      },
+      "http_write_gaps_ms": {
+        "p50": 9.93,
+        "p99": 12.32,
+        "max": 13.64
+      }
+    },
+    {
+      "trial": "channel-left",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "left",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 121.3,
+      "matched_range_ms": [
+        110.4,
+        150.3
+      ],
+      "pulse_continuity": {
+        "continuous": 11,
+        "interrupted": 5,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 4866,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 4866,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 16
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.17,
+        "p99": 10.95,
+        "max": 13.92
+      }
+    },
+    {
+      "trial": "channel-right",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "right",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 15,
+      "onsets_matched": 15,
+      "matched_median_ms": 142.3,
+      "matched_range_ms": [
+        114.4,
+        163.6
+      ],
+      "pulse_continuity": {
+        "continuous": 4,
+        "interrupted": 11,
+        "unverified": 1
+      },
+      "sender": {
+        "sent_blocks": 4860,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 4860,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 16
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.12,
+        "p99": 10.86,
+        "max": 12.8
+      }
+    },
+    {
+      "trial": "gradual-375",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "gradual",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 24,
+      "capture_markers": 24,
+      "mic_detections": 24,
+      "onsets_matched": 24,
+      "matched_median_ms": 124.8,
+      "matched_range_ms": [
+        105.4,
+        166.8
+      ],
+      "pulse_continuity": {
+        "continuous": 9,
+        "interrupted": 15,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 6511,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 6511,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 2,
+        "interior_gap": 5,
+        "unverified": 17
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.11,
+        "p99": 10.89,
+        "max": 12.5
+      }
+    },
+    {
+      "trial": "gradual-380",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "gradual",
+      "trim_ms": 380,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 24,
+      "capture_markers": 24,
+      "mic_detections": 21,
+      "onsets_matched": 19,
+      "matched_median_ms": 124.6,
+      "matched_range_ms": [
+        100.6,
+        160.7
+      ],
+      "pulse_continuity": {
+        "continuous": 5,
+        "interrupted": 14,
+        "unverified": 5
+      },
+      "sender": {
+        "sent_blocks": 6517,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 6517,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 3,
+        "short_span": 0,
+        "interior_gap": 6,
+        "unverified": 15
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.17,
+        "p99": 10.98,
+        "max": 13.76
+      }
+    },
+    {
+      "trial": "standard-375-repeat",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 32,
+      "capture_markers": 32,
+      "mic_detections": 32,
+      "onsets_matched": 32,
+      "matched_median_ms": 118.7,
+      "matched_range_ms": [
+        102.7,
+        154.1
+      ],
+      "pulse_continuity": {
+        "continuous": 21,
+        "interrupted": 11,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 8450,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 8450,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 1,
+        "unverified": 31
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.17,
+        "p99": 10.99,
+        "max": 13.99
+      }
+    },
+    {
+      "trial": "release-repeat",
+      "format": "stereo_pcm24_48000",
+      "profile": "immediate",
+      "startup": "product",
+      "trim_ms": 350,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 137.6,
+      "matched_range_ms": [
+        130.7,
+        149.3
+      ],
+      "pulse_continuity": {
+        "continuous": 15,
+        "interrupted": 1,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 4998,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 4998,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 1,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 16
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.18,
+        "p99": 10.94,
+        "max": 13.88
+      }
+    },
+    {
+      "trial": "buffered-late-guard",
+      "format": "stereo_pcm24_48000",
+      "profile": "stable",
+      "startup": "product",
+      "trim_ms": 0,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 16,
+      "capture_markers": 16,
+      "mic_detections": 16,
+      "onsets_matched": 16,
+      "matched_median_ms": 614.3,
+      "matched_range_ms": [
+        609.0,
+        618.8
+      ],
+      "pulse_continuity": {
+        "continuous": 16,
+        "interrupted": 0,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 2467,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "intentional_idle_keepalive",
+        "live_chunks": 2467,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": false,
+        "keepalive_bytes": 679680,
+        "incomplete_writes": 0
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 2,
+        "unverified": 14
+      },
+      "http_write_gaps_ms": {
+        "p50": 9.96,
+        "p99": 12.28,
+        "max": 13.25
+      }
+    },
+    {
+      "trial": "av-375-long",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": true,
+      "expected": 64,
+      "capture_markers": 64,
+      "mic_detections": 63,
+      "onsets_matched": 61,
+      "matched_median_ms": 119.0,
+      "matched_range_ms": [
+        109.7,
+        173.1
+      ],
+      "pulse_continuity": {
+        "continuous": 20,
+        "interrupted": 41,
+        "unverified": 3
+      },
+      "sender": {
+        "sent_blocks": 15665,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1,
+        "sockets_with_confirmed_service_hint": 2
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 15665,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 38,
+        "possible_offsets": 0,
+        "alignment": "marker_polarity_patterns"
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 5,
+        "short_span": 0,
+        "interior_gap": 18,
+        "unverified": 41
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.26,
+        "p99": 10.86,
+        "max": 35.92
+      }
+    },
+    {
+      "trial": "best-effort-375-long",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 64,
+      "capture_markers": 64,
+      "mic_detections": 63,
+      "onsets_matched": 63,
+      "matched_median_ms": 124.7,
+      "matched_range_ms": [
+        104.7,
+        171.5
+      ],
+      "pulse_continuity": {
+        "continuous": 35,
+        "interrupted": 28,
+        "unverified": 1
+      },
+      "sender": {
+        "sent_blocks": 15625,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 15625,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 33,
+        "possible_offsets": 0,
+        "alignment": "marker_polarity_patterns"
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 7,
+        "short_span": 3,
+        "interior_gap": 28,
+        "unverified": 26
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.29,
+        "p99": 10.87,
+        "max": 16.37
+      }
+    },
+    {
+      "trial": "guard-330",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "short",
+      "trim_ms": 330,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 24,
+      "capture_markers": 24,
+      "mic_detections": 24,
+      "onsets_matched": 24,
+      "matched_median_ms": 155.6,
+      "matched_range_ms": [
+        150.3,
+        169.5
+      ],
+      "pulse_continuity": {
+        "continuous": 19,
+        "interrupted": 5,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 6842,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 6842,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 4,
+        "possible_offsets": 0,
+        "alignment": "marker_polarity_patterns"
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 1,
+        "short_span": 0,
+        "interior_gap": 9,
+        "unverified": 14
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.31,
+        "p99": 10.9,
+        "max": 14.7
+      }
+    },
+    {
+      "trial": "release-final",
+      "format": "stereo_pcm24_48000",
+      "profile": "immediate",
+      "startup": "product",
+      "trim_ms": 350,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 32,
+      "capture_markers": 32,
+      "mic_detections": 33,
+      "onsets_matched": 32,
+      "matched_median_ms": 134.8,
+      "matched_range_ms": [
+        120.5,
+        159.8
+      ],
+      "pulse_continuity": {
+        "continuous": 31,
+        "interrupted": 1,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 8619,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 8619,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 25,
+        "possible_offsets": 0,
+        "alignment": "marker_polarity_patterns"
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 8,
+        "short_span": 0,
+        "interior_gap": 0,
+        "unverified": 24
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.3,
+        "p99": 11.53,
+        "max": 42.31
+      }
+    },
+    {
+      "trial": "source-375",
+      "format": "stereo_pcm24_48000",
+      "profile": "experimental",
+      "startup": "standard",
+      "trim_ms": 375,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 24,
+      "capture_markers": 24,
+      "mic_detections": 28,
+      "onsets_matched": 23,
+      "matched_median_ms": 130.2,
+      "matched_range_ms": [
+        117.7,
+        162.2
+      ],
+      "pulse_continuity": {
+        "continuous": 11,
+        "interrupted": 12,
+        "unverified": 1
+      },
+      "sender": {
+        "sent_blocks": 6622,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 6622,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 19,
+        "possible_offsets": 9,
+        "alignment": "voted_landmarks_with_independent_stereo_validation",
+        "max_landmark_votes": 7,
+        "corroborated_offsets": 0,
+        "alignment_reason": "insufficient_independent_stereo_evidence"
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 1,
+        "short_span": 0,
+        "interior_gap": 3,
+        "unverified": 20
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.29,
+        "p99": 10.83,
+        "max": 16.45
+      }
+    },
+    {
+      "trial": "source-release",
+      "format": "stereo_pcm24_48000",
+      "profile": "immediate",
+      "startup": "product",
+      "trim_ms": 350,
+      "programme_bed": true,
+      "marker_channel": "both",
+      "clock_lead_ms": 0,
+      "responsive_av_requested": false,
+      "expected": 24,
+      "capture_markers": 24,
+      "mic_detections": 24,
+      "onsets_matched": 24,
+      "matched_median_ms": 140.4,
+      "matched_range_ms": [
+        134.3,
+        162.7
+      ],
+      "pulse_continuity": {
+        "continuous": 13,
+        "interrupted": 11,
+        "unverified": 0
+      },
+      "sender": {
+        "sent_blocks": 6820,
+        "underruns": 0,
+        "dropped": 0,
+        "reconnects": 0,
+        "live_transitions": 1
+      },
+      "captured_detail_below_16_bits": true,
+      "local_pcm": {
+        "status": "exact_capture_slice",
+        "live_chunks": 6820,
+        "canonical_window_frames": 240,
+        "contiguous_capture_match": true,
+        "keepalive_bytes": 0,
+        "incomplete_writes": 0
+      },
+      "generated_source_to_http": {
+        "status": "unverified_alignment",
+        "marker_landmarks": 12,
+        "possible_offsets": 9,
+        "alignment": "voted_landmarks_with_independent_stereo_validation",
+        "max_landmark_votes": 6,
+        "max_unique_fade_windows": 0,
+        "corroborated_offsets": 0,
+        "alignment_reason": "insufficient_independent_stereo_evidence",
+        "best_independent_stereo_windows": 385
+      },
+      "acoustic_envelope": {
+        "guard_version": 2,
+        "full_span": 0,
+        "short_span": 0,
+        "interior_gap": 1,
+        "unverified": 23
+      },
+      "http_write_gaps_ms": {
+        "p50": 0.31,
+        "p99": 10.86,
+        "max": 14.31
+      }
+    }
+  ]
+}

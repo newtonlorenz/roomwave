@@ -43,6 +43,56 @@ class StartupSchedules(unittest.TestCase):
                 deltas = [round(1000 * (b - a)) for a, b in zip(clock, clock[1:])]
                 self.assertTrue(set(deltas) <= {10, 11, 15})
 
+    def test_gradual_cadence_and_transition(self):
+        for trim in range(0, 501, 5):
+            offsets = warmup.deadlines('gradual', trim)
+            intervals = [(b - a) * 1000 for a, b in zip(offsets, offsets[1:])]
+            drain = intervals[80:-20]
+            self.assertAlmostEqual(offsets[0], 0)
+            self.assertAlmostEqual(offsets[80], .8)
+            self.assertTrue(all(abs(ms - 10) < 1e-8 for ms in intervals[:80] + intervals[-20:]))
+            self.assertLessEqual(abs(sum(drain) - 2500), 5.000001)
+            self.assertTrue(all(abs(ms - (10 + trim / len(drain))) < 1e-8 for ms in drain))
+            self.assertAlmostEqual(max(intervals), 10 + trim / len(drain))
+            self.assertAlmostEqual(offsets[-1], (10 * len(intervals) + trim) / 1000)
+        for trim in (-5, 351, 505):
+            with self.assertRaises(ValueError):
+                warmup.deadlines('gradual', trim)
+
+    def test_gradual_absolute_writes_and_unchanged_live_bytes(self):
+        for bits, trim in [(16, 375), (24, 350)]:
+            now = [11.0]
+            def wait(seconds):
+                now[0] += seconds
+                return False
+            gate = SimpleNamespace(wait=wait, is_set=lambda: False)
+            wave = bridge.wave_format(f'wav{bits}')
+            handover = []
+            cap = SimpleNamespace(wave=wave, start_live=lambda target: handover.append((now[0], target)),
+                                  lock=threading.Lock(), sent=0)
+            live = [bytes([v]) * (240 * 2 * bits // 8) for v in (0x11, 0x7f)]
+            frames = iter(live + [None])
+            written, times = [], []
+            def write(block):
+                times.append(now[0])
+                written.append(block)
+                now[0] += .0007  # Write completion must not shift later deadlines.
+            with warmup.install(bridge, 'gradual'), patch.object(warmup.time, 'monotonic', lambda: now[0]), \
+                    patch.object(bridge, 'emit'):
+                stream = bridge.ArrivalStream(cap, None, gate, trim, 0)
+                stream.lease.valid = lambda: True
+                stream.next_frame = lambda own: next(frames)
+                stream.pace(SimpleNamespace(write=write), 0)
+            offsets = warmup.deadlines('gradual', trim)
+            expected = [wave.noise[k % len(wave.noise)] for k in range(len(offsets) - 1)]
+            self.assertEqual(written, expected + live)
+            self.assertEqual(len(handover), 1)
+            self.assertEqual(handover[0][1], 0)
+            self.assertAlmostEqual(handover[0][0], 11 + offsets[-1])
+            for observed, due in zip(times, offsets):
+                self.assertAlmostEqual(observed, 11 + due)
+            self.assertEqual(cap.sent, len(live))
+
     def test_warmup_stops_after_revocation(self):
         wave = bridge.wave_format('wav24')
         clock = [0.0]

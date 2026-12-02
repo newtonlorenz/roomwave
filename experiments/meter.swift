@@ -116,6 +116,223 @@ private final class PulseObservation {
     }
 }
 
+// Diagnostic only. The history contains one host timestamp and narrow-band
+// projection power per 2 ms hop. Neither raw samples nor per-window power
+// values are stored outside this detector or emitted.
+struct EnvelopeReport: Equatable {
+    let marker: UInt64
+    let assessment: String
+    let reason: String
+    var first: UInt64?
+    var end: UInt64?
+    var gapMS: Double?
+    var spanMS: Double? {
+        guard let first, let end else { return nil }
+        return Double(end - first) / 1e6
+    }
+    var json: String {
+        let start = first.map { String($0) } ?? "null"
+        let last = end.map { String($0) } ?? "null"
+        let span = spanMS.map { String($0) } ?? "null"
+        let gap = gapMS.map { String($0) } ?? "null"
+        return """
+        {"event":"acoustic_envelope","monotonic_ns":\(marker),"assessment":"\(assessment)","reason":"\(reason)","estimated_onset_ns":\(start),"estimated_end_ns":\(last),"span_ms":\(span),"max_internal_gap_ms":\(gap)}
+        """
+    }
+}
+
+private struct ToneProjection {
+    var position = -1
+    var start: UInt64 = 0
+    var real = 0.0
+    var imaginary = 0.0
+}
+
+private struct EnvelopePoint {
+    let centre: UInt64
+    let power: Double
+}
+
+private final class EnvelopeAudit {
+    let rate: Double
+    let hop: Int
+    let width: Int
+    let hopNS: UInt64
+    let realBasis: [Double]
+    let imagBasis: [Double]
+    let emit: (EnvelopeReport) -> Void
+    private var projections = [ToneProjection](repeating: ToneProjection(), count: 6)
+    private var history: [EnvelopePoint?]
+    private var cursor = 0
+    private var nextSlot = 0
+    private var untilHop = 0
+    private var expectedBase: Double?
+    private var marker: UInt64?
+    private var checkedPre = false
+    private var preNoise: Double?
+    private var edgePeak: Double?
+    private var outcomes: [(ceiling: Double, result: EnvelopeReport)] = []
+
+    init(rate: Double, emit: @escaping (EnvelopeReport) -> Void) {
+        self.rate = rate
+        self.emit = emit
+        let step = max(1, Int((rate * 0.002).rounded()))
+        let size = step * 6
+        hop = step
+        width = size
+        hopNS = UInt64((Double(step) * 1e9 / rate).rounded())
+        history = Array(repeating: nil, count: max(1, Int(rate * 0.244 / Double(step))))
+        let hann = (0..<size).map { 0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(size - 1)) }
+        let omega = 2 * Double.pi * 1373 / rate
+        realBasis = (0..<size).map { hann[$0] * cos(omega * Double($0)) }
+        imagBasis = (0..<size).map { hann[$0] * sin(omega * Double($0)) }
+    }
+
+    private func unknown(_ ts: UInt64, _ reason: String) -> EnvelopeReport {
+        EnvelopeReport(marker: ts, assessment: "unverified", reason: reason)
+    }
+
+    func trigger(_ ts: UInt64) {
+        if let prior = marker { emit(unknown(prior, "insufficient_coverage")) }
+        marker = ts
+        checkedPre = false
+        preNoise = nil
+        edgePeak = nil
+        outcomes.removeAll(keepingCapacity: true)
+    }
+
+    func finish() {
+        if let ts = marker { emit(unknown(ts, "insufficient_coverage")); marker = nil }
+    }
+
+    private func interval(_ ts: UInt64, _ low: Double, _ high: Double) -> [EnvelopePoint]? {
+        let ordered = (0..<history.count).compactMap { history[(cursor + $0) % history.count] }
+        func offset(_ p: EnvelopePoint) -> Double { (Double(p.centre) - Double(ts)) / 1e6 }
+        let points = ordered.filter { (low...high).contains(offset($0)) }
+        let tolerance = 1.15 * Double(hopNS) / 1e6
+        guard let first = points.first, let last = points.last,
+              offset(first) <= low + tolerance, offset(last) >= high - tolerance,
+              zip(points, points.dropFirst()).allSatisfy({ a, b in
+                  b.centre > a.centre && abs(Double(b.centre - a.centre) - Double(hopNS)) < Double(hopNS) * 0.15
+              }) else { return nil }
+        return points
+    }
+
+    private func shape(_ ts: UInt64, _ points: [EnvelopePoint], _ threshold: Double) -> EnvelopeReport {
+        func offset(_ p: EnvelopePoint) -> Double { (Double(p.centre) - Double(ts)) / 1e6 }
+        var groups: [[Int]] = []
+        for (i, p) in points.enumerated() where p.power >= threshold {
+            if let previous = groups.last?.last, previous == i - 1 {
+                groups[groups.count - 1].append(i)
+            } else {
+                groups.append([i])
+            }
+        }
+        groups.removeAll { $0.count < 2 }
+        guard let start = groups.first?.first, let stop = groups.last?.last else {
+            return unknown(ts, "no_sustained_tone")
+        }
+        guard groups.contains(where: { $0.contains { abs(offset(points[$0])) <= 12 } }) else {
+            return unknown(ts, "ambiguous_association")
+        }
+        guard start > 0, stop < points.count - 1 else { return unknown(ts, "ambiguous_association") }
+        let begin = points[start].centre, end = points[stop].centre + hopNS
+        let span = Double(end - begin) / 1e6
+        var gap = 0.0
+        for (a, b) in zip(groups, groups.dropFirst()) {
+            let distance = points[b[0]].centre - points[a[a.count - 1]].centre
+            gap = max(gap, (Double(distance) - Double(hopNS)) / 1e6)
+        }
+        if span > 130 || gap > 45 { return unknown(ts, "ambiguous_association") }
+        return EnvelopeReport(marker: ts, assessment: gap >= 10 ? "interior_gap" : (span < 80 ? "short_span" : "full_span"),
+                              reason: "estimated", first: begin, end: end, gapMS: gap)
+    }
+
+    private func advanceAudit(_ stamp: UInt64, marker ts: UInt64) {
+        let elapsed = (Double(stamp) - Double(ts)) / 1e6
+        // Disjoint guards are well outside the generated 100 ms pulse. Save
+        // the earlier guard's maximum, so the pretrigger history stays bounded.
+        if !checkedPre && elapsed >= 20 {
+            checkedPre = true
+            preNoise = interval(ts, -190, -150)?.map(\.power).max()
+        }
+        if edgePeak == nil && elapsed >= 142 {
+            guard let points = interval(ts, -96, 141), let before = preNoise,
+                  let peak = points.map(\.power).max() else {
+                emit(unknown(ts, "insufficient_coverage")); marker = nil; return
+            }
+            guard peak > max(before * 25, 1e-20) else {
+                emit(unknown(ts, "ambiguous_background")); marker = nil; return
+            }
+            edgePeak = peak
+            // The late guard sets the final edge threshold. Precompute only
+            // the possible distinct timestamp assessments, then discard the
+            // search windows as the ring rolls forward. For a >= threshold,
+            // using the next observed power gives the identical set of hits.
+            let low = max(before * 9, peak * 0.04), high = peak * 0.36
+            let cuts = Set(points.map(\.power).filter { $0 >= low && $0 <= high } + [high]).sorted()
+            for cut in cuts {
+                let report = shape(ts, points, cut)
+                if outcomes.last?.result == report { outcomes.removeLast() }
+                outcomes.append((cut, report))
+            }
+        }
+        if elapsed >= 220 {
+            defer { marker = nil; outcomes.removeAll(keepingCapacity: true) }
+            guard let after = interval(ts, 170, 218)?.map(\.power).max(),
+                  let before = preNoise, let peak = edgePeak else {
+                emit(unknown(ts, "insufficient_coverage")); return
+            }
+            let noise = max(before, after)
+            guard peak > max(noise * 25, 1e-20) else {
+                emit(unknown(ts, "ambiguous_background")); return
+            }
+            let threshold = max(noise * 9, peak * 0.04)
+            guard let outcome = outcomes.first(where: { $0.ceiling >= threshold }) else {
+                emit(unknown(ts, "ambiguous_background")); return
+            }
+            emit(outcome.result)
+        }
+    }
+
+    func process(_ ptr: UnsafePointer<Float>, frames: Int, base: UInt64) {
+        let nsPerFrame = 1e9 / rate
+        if let expectedBase, abs(Double(base) - expectedBase) > 2 * nsPerFrame {
+            // No projection can straddle a missing callback. The timestamp
+            // gap in the history will make an affected pulse unverified.
+            projections = [ToneProjection](repeating: ToneProjection(), count: 6)
+            untilHop = 0
+            nextSlot = 0
+        }
+        expectedBase = Double(base) + Double(frames) * nsPerFrame
+        for i in 0..<frames {
+            if untilHop == 0 {
+                projections[nextSlot] = ToneProjection(position: 0, start: base + UInt64(Double(i) * nsPerFrame))
+                nextSlot = (nextSlot + 1) % projections.count
+                untilHop = hop
+            }
+            untilHop -= 1
+            let sample = Double(ptr[i])
+            for slot in projections.indices {
+                let j = projections[slot].position
+                guard j >= 0 else { continue }
+                projections[slot].real += sample * realBasis[j]
+                projections[slot].imaginary += sample * imagBasis[j]
+                if j + 1 == width {
+                    let p = projections[slot]
+                    let stamp = p.start + UInt64(Double(width) * 0.5 * nsPerFrame)
+                    history[cursor] = EnvelopePoint(centre: stamp, power: p.real * p.real + p.imaginary * p.imaginary)
+                    cursor = (cursor + 1) % history.count
+                    projections[slot].position = -1
+                    if let ts = marker { advanceAudit(stamp, marker: ts) }
+                } else {
+                    projections[slot].position = j + 1
+                }
+            }
+        }
+    }
+}
+
 final class ToneMeter {
     let rate: Double
     private let onsetSize: Int
@@ -125,12 +342,14 @@ final class ToneMeter {
     private let shortSine: [Double]
     private let detected: (UInt64, Double, Double) -> Void
     private let measured: (PulseSummary) -> Void
+    private let audit: EnvelopeAudit?
     private var lastEvent: UInt64 = 0
     private var pulse: PulseObservation?
     private(set) var count = 0
 
     init(rate: Double, detected: @escaping (UInt64, Double, Double) -> Void,
-         measured: @escaping (PulseSummary) -> Void) {
+         measured: @escaping (PulseSummary) -> Void, audited: ((EnvelopeReport) -> Void)? = nil) {
+        audit = audited.map { EnvelopeAudit(rate: rate, emit: $0) }
         self.rate = rate
         self.detected = detected
         self.measured = measured
@@ -161,10 +380,12 @@ final class ToneMeter {
                     lastEvent = ts
                     count += 1
                     detected(ts, window.rms, window.score)
+                    audit?.trigger(ts)
                     pulse = PulseObservation(onset: ts, rate: rate, cosine: shortCosine, sine: shortSine)
                 }
             }
         }
+        audit?.process(ptr, frames: frames, base: base)
         if let active = pulse, active.add(ptr, frames: frames, base: base) {
             measured(active.summary())
             pulse = nil
@@ -172,6 +393,7 @@ final class ToneMeter {
     }
 
     func finish() {
+        audit?.finish()
         if let active = pulse { measured(active.summary()); pulse = nil }
     }
 }
@@ -198,7 +420,7 @@ guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
 }
 if request { exit(0) }
 
-let seconds = Double(CommandLine.arguments.dropFirst().first ?? "16") ?? 16
+let seconds = CommandLine.arguments.dropFirst().compactMap { Double($0) }.first ?? 16
 let engine = AVAudioEngine()
 let input = engine.inputNode
 let format = input.outputFormat(forBus: 0)
@@ -206,7 +428,7 @@ let rate = format.sampleRate
 guard rate > 0 else { emit("microphone_unavailable"); exit(3) }
 let meter = ToneMeter(rate: rate, detected: { ts, rms, score in
     emit("{\"event\":\"acoustic_tone\",\"monotonic_ns\":\(ts),\"rms\":\(rms),\"score\":\(score)}")
-}, measured: { emit($0.json) })
+}, measured: { emit($0.json) }, audited: CommandLine.arguments.contains("--envelope-audit") ? { emit($0.json) } : nil)
 input.installTap(onBus: 0, bufferSize: 1024, format: format) { b, t in
     guard t.isHostTimeValid, let ptr = b.floatChannelData?[0] else { return }
     meter.process(ptr, frames: Int(b.frameLength), base: AudioConvertHostTimeToNanos(t.hostTime))
@@ -214,7 +436,7 @@ input.installTap(onBus: 0, bufferSize: 1024, format: format) { b, t in
 do {
     try engine.start()
     emit("{\"event\":\"microphone_ready\",\"rate\":\(rate),\"host_ns\":\(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()))}")
-    Thread.sleep(forTimeInterval: min(60, max(1, seconds)))
+    Thread.sleep(forTimeInterval: min(300, max(1, seconds)))
     input.removeTap(onBus: 0)
     engine.stop()
     meter.finish()

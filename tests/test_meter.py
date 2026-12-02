@@ -20,3 +20,4 @@ class MeterTests(unittest.TestCase):
                             str(root / "tests" / "meter_fixture.swift"), "-o", str(binary)], check=True)
             test = subprocess.run([binary], check=True, capture_output=True, text=True)
             self.assertIn("90 synthetic pulse trials", test.stdout)
+            self.assertIn("90 synthetic envelope trials", test.stdout)

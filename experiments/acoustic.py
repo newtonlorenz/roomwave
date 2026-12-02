@@ -1,12 +1,12 @@
 """Measure capture-to-microphone delay using only a synthetic test player."""
 import argparse
-import array
 import contextlib
 import fcntl
 import json
 import math
 from pathlib import Path
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -20,24 +20,23 @@ import wave
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 import bridge
 import rooms
+from pcm_audit import PCMAudit, TimedPayloadWriter
 
 # Uneven spacing distinguishes this sequence from an unrelated periodic noise.
 ONSETS = (9, 9.53, 10.74, 11.48, 12.96, 13.87, 14.51, 15.69)
 RATE = 48000
 
 
-def make_signal(path, onsets, startup_probe=False):
+def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both"):
     # Generate true 24-bit input for every candidate, including the WAV16 control.
-    data = bytearray(round((onsets[-1] + 4) * RATE) * 6)
+    from programme_bed import add_pulse, make_bed
+    frames = round((onsets[-1] + 4) * RATE)
+    data = make_bed(frames) if programme else bytearray(frames * 6)
     tones = [(t, 4800) for t in onsets]
     if startup_probe:
         tones += [(2 + i * .32, 3840) for i in range(15)]
-    for start, frames in tones:
-        for i in range(frames):
-            envelope = min(1, i / 240, (frames - 1 - i) / 240)
-            value = round(8500 * 256 * envelope * math.sin(2 * math.pi * 1373 * i / RATE))
-            offset = 6 * (round(start * RATE) + i)
-            data[offset:offset + 6] = value.to_bytes(3, "little", signed=True) * 2
+    for start, length in tones:
+        add_pulse(data, round(start * RATE), length, marker_channel)
     with wave.open(str(path), "wb") as file:
         file.setparams((2, 3, RATE, 0, "NONE", ""))
         file.writeframes(data)
@@ -69,13 +68,18 @@ def matched_indices(markers, heard, max_delay_ms):
     return best
 
 
-def wire_tone(block, name):
-    """Detect positive excursions of the synthetic left channel on the wire."""
+def capture_marker_samples(raw, marker_channel):
+    return memoryview(raw).cast("f")[int(marker_channel == "right")::2]
+
+
+def wire_tone(block, name, marker_channel="both"):
+    """Detect positive excursions on the marker channel (left for a stereo marker)."""
+    channel = int(marker_channel == "right")
     if name == "float32":
-        return max(memoryview(block).cast("f")[::2], default=0) > .003
+        return max(memoryview(block).cast("f")[channel::2], default=0) > .003
     width = {"wav16": 2, "aiff16": 2, "wav24": 3, "aiff24": 3, "wav32": 4}[name]
     big = name.startswith("aiff")
-    offset = 0 if big else width - 2
+    offset = channel * width + (0 if big else width - 2)
     view = memoryview(block)
     return any(int.from_bytes(view[i:i + 2], "big" if big else "little", signed=True) > 98
                for i in range(offset, len(block), 2 * width))
@@ -101,6 +105,7 @@ def startup_landmark(writes, heard, connect_ms, downstream):
         return round(hits[0] - connect_ms, 1)
     return None
 
+
 def close_child(proc):
     if proc.poll() is None:
         proc.terminate()
@@ -111,7 +116,141 @@ def close_child(proc):
             proc.wait()
 
 
+@contextlib.contextmanager
+def stop_player_before_tap_release(engine, player, immediate):
+    # Capture.close executes inside engine.run, before its room cleanup. Keep
+    # the process tap muting this player until the player has actually exited.
+    name = "ArrivalCapture" if immediate else "Capture"
+    base = getattr(engine, name)
+    class GuardedCapture(base):
+        def close(self):
+            try:
+                close_child(player)
+            finally:
+                super().close()
+    with patch.object(engine, name, GuardedCapture):
+        yield
+
+
+def validate_warmup(args):
+    if args.microframes:
+        from warmup import deadlines
+        deadlines(args.warmup, args.trim_ms)
+
+
+def single_run_evidence(result, *, wire_timing=False, pcm_requested=False, source_requested=False):
+    """Check one synthetic run, independently of optional envelope diagnostics."""
+    n = result["expected"]
+    quality = result["pulse_quality"]
+    checks = {
+        "legacy_complete": bool(result["complete"]),
+        "all_onsets": n > 0 and result["captured"] == result["heard"] == len(result["delays_ms"]) == n,
+        "all_pulse_cores_continuous": quality == {"continuous": n, "interrupted": 0, "unverified": 0},
+    }
+    if wire_timing:
+        checks["all_wire_stages"] = (result["wire_markers"] == n and
+                                     len(result["stages"].get("write_to_microphone_ms", [])) == n)
+    if pcm_requested:
+        pcm = result["pcm_integrity"]
+        checks["capture_to_write_transport_policy"] = (
+            pcm.get("matches_transport_policy") is True and
+            pcm.get("status") in ("exact_capture_slice", "intentional_idle_keepalive"))
+    if source_requested:
+        source = result.get("source_pcm", {})
+        checks["generated_file_matches_compared_span"] = (source.get("status") == "exact_compared_span" and
+                                                         source.get("compared_frames", 0) > 0)
+        checks["all_live_source_frames_compared"] = (source.get("live_frames", 0) > 0 and
+                                                     source.get("live_frames") == source.get("compared_frames") and
+                                                     source.get("unverified_wire_frames") == 0)
+    if result.get("startup_probe"):
+        checks["first_pip_matched"] = result.get("first_pip_after_connect_ms") is not None
+    if result.get("responsive_av"):
+        checks["responsive_av_confirmed"] = any(
+            e.get("event") == "responsive_av_socket" and e.get("confirmed") is True for e in result["events"])
+    return {"passed": all(checks.values()), "checks": checks}
+
+
+def envelope_summary(markers, heard, pairs, records, expected):
+    """Attach the optional diagnostic to legacy matches without changing acceptance."""
+    keys = ("full_span", "short_span", "interior_gap")
+    counts = dict.fromkeys((*keys, "unverified"), 0)
+    by_marker = {}
+    for record in records:
+        ts = record.get("monotonic_ns")
+        if type(ts) is int:
+            stamp = ts / 1e6
+            # Duplicate summaries cannot reliably identify one pulse.
+            by_marker[stamp] = None if stamp in by_marker else record
+    details = []
+    for i, j in pairs:
+        record = by_marker.get(heard[j]) or {}
+        kind = record.get("assessment")
+        detail = {"capture_index": i, "assessment": "unverified"}
+        if len(markers) > expected:
+            detail["reason"] = "extra_capture_markers"
+        elif kind in keys:
+            start, end = record.get("estimated_onset_ns"), record.get("estimated_end_ns")
+            gap = record.get("max_internal_gap_ms")
+            if (type(start) is int and type(end) is int and 0 < start < end and
+                    type(gap) in (float, int) and math.isfinite(gap) and 0 <= gap <= (end-start)/1e6):
+                detail.update(assessment=kind, edge_delay_ms=round(start/1e6 - markers[i], 2),
+                              span_ms=round((end-start)/1e6, 2), max_gap_ms=round(gap, 2))
+                counts[kind] += 1
+            else:
+                detail["reason"] = "invalid_report"
+        elif kind == "unverified":
+            reason = record.get("reason")
+            detail["reason"] = reason if reason in (
+                "insufficient_coverage", "ambiguous_background", "ambiguous_association",
+                "no_sustained_tone") else "unverified"
+        else:
+            detail["reason"] = "missing_or_duplicate_report"
+        details.append(detail)
+    counts["unverified"] = expected - sum(counts.values())
+    return {"counts": counts, "details": details}
+
+
+@contextlib.contextmanager
+def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes):
+    cmd = [executable, str(seconds)]
+    if envelope_enabled:
+        cmd.append("--envelope-audit")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+    reader = None
+    try:
+        try:
+            ready = json.loads(proc.stdout.readline()).get("event") == "microphone_ready"
+        except (ValueError, AttributeError):
+            ready = False
+        if not ready:
+            raise RuntimeError("The tone detector needs microphone access.")
+        def listen():
+            for line in proc.stdout:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                kind = record.get("event")
+                if kind == "acoustic_tone" and type(record.get("monotonic_ns")) is int:
+                    heard.append(record["monotonic_ns"] / 1e6)
+                elif kind == "acoustic_pulse" and type(record.get("monotonic_ns")) is int:
+                    pulses.append(record)
+                elif envelope_enabled and kind == "acoustic_envelope":
+                    envelopes.append(record)
+        reader = threading.Thread(target=listen, daemon=True)
+        reader.start()
+        yield
+    finally:
+        close_child(proc)
+        if reader is not None:
+            reader.join()
+        proc.stdout.close()
+
+
 def measure(args):
+    validate_warmup(args)
     target = rooms.resolve(args.room)
     def require_idle():
         target.verify()
@@ -123,19 +262,23 @@ def measure(args):
                    for repeat in range(args.pulse_sets) for i, t in enumerate(ONSETS))
     trial_seconds = (26 if args.format.startswith("flac") else 18) + args.quiet_gap + 9 * (args.pulse_sets - 1)
     source_has_low_bits = False
-    markers, heard, events, wire, pulses = [], [], [], [], []
+    markers, heard, events, wire, pulses, envelopes = [], [], [], [], [], []
+    envelope_enabled = getattr(args, "envelope_audit", False)
+    marker_channel = getattr(args, "marker_channel", "both")
+    writes = {}
+    pcm_audit = (PCMAudit(standard_sender=not (args.microframes or args.product_profile == "immediate"))
+                 if args.wire_timing and args.format == "wav24" and hasattr(bridge, "wave_format") else None)
     start = write_start = None
     def observe(raw):
         nonlocal source_has_low_bits
         now = time.monotonic_ns() / 1e6
         if markers and now - markers[-1] < 250:
             return
-        left = array.array("f", raw)[::2]
-        if max(left) > .003:
-            # Only the generated player is tapped. Its signal contains silence
-            # and one tone. The timestamp is at capture-block arrival.
+        samples = capture_marker_samples(raw, marker_channel)
+        if max(samples) > .003:
+            # The generated bed stays below this threshold on both channels.
             markers.append(now)
-            source_has_low_bits |= any(round(x * 8388608) % 256 for x in left)
+            source_has_low_bits |= any(round(x * 8388608) % 256 for x in samples)
     def event(kind, **fields):
         if kind == "live_ready" and start is not None and write_start is not None:
             now = time.monotonic()
@@ -144,21 +287,13 @@ def measure(args):
         events.append(dict(event=kind, **fields))
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
         path = Path(folder) / "signal.wav"
-        make_signal(path, onsets, args.startup_probe)
-        meter = subprocess.Popen([args.meter, str(trial_seconds + 8)], stdout=subprocess.PIPE, text=True)
-        stack.callback(close_child, meter)
-        line = meter.stdout.readline()
-        if not line or json.loads(line).get("event") != "microphone_ready":
-            raise RuntimeError("The tone detector needs microphone access.")
-        def listen():
-            for line in meter.stdout:
-                record = json.loads(line)
-                if record.get("event") == "acoustic_tone":
-                    heard.append(record["monotonic_ns"] / 1e6)
-                elif record.get("event") == "acoustic_pulse":
-                    pulses.append(record)
-        reader = threading.Thread(target=listen, daemon=True)
-        reader.start()
+        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel)
+        source_audit = None
+        if getattr(args, "source_pcm", False):
+            from source_pcm import SourcePCM
+            source_audit = SourcePCM(path, onsets, marker_channel, pcm_audit)
+            stack.callback(source_audit.close)
+        stack.enter_context(meter_events(args.meter, trial_seconds + 8, envelope_enabled, heard, pulses, envelopes))
         player_start = time.monotonic()
         player = subprocess.Popen(["/usr/bin/afplay", str(path)])
         stack.callback(close_child, player)
@@ -172,6 +307,9 @@ def measure(args):
         if args.microframes:
             import microframes
             stack.enter_context(microframes.install(bridge, 5, reserve_ms=args.frame_reserve_ms))
+        if args.dejitter_ms:
+            import dejitter
+            stack.enter_context(dejitter.install(bridge, lead_ms=args.dejitter_ms))
         if args.live_zero:
             import quiet
             stack.enter_context(quiet.live_zero(bridge))
@@ -192,7 +330,10 @@ def measure(args):
             encode = bridge.pcm24
             def measured24(raw):
                 observe(raw)
-                return encode(raw)
+                block = encode(raw)
+                if pcm_audit is not None:
+                    pcm_audit.captured(raw, block)
+                return block
             stack.enter_context(patch.object(bridge, "pcm24", measured24))
         elif args.format in {"wav24", "l24"}:
             import pcm_wire
@@ -217,20 +358,33 @@ def measure(args):
         class MeasuredStream(base):
             def __init__(self, cap, target, stop, trim, cushion):
                 super().__init__(cap, target, stop, trim, cushion if args.product_profile else args.cushion_ms // 10)
+            def send(self, handler):
+                if args.responsive_av:
+                    # Darwin sys/socket.h. Applied only to the selected room's GET.
+                    option = getattr(socket, "SO_NET_SERVICE_TYPE", 0x1116)
+                    requested = getattr(socket, "NET_SERVICE_TYPE_RV", 5)
+                    handler.connection.setsockopt(socket.SOL_SOCKET, option, requested)
+                    actual = handler.connection.getsockopt(socket.SOL_SOCKET, option)
+                    if actual != requested:
+                        raise OSError("Socket did not accept responsive audiovisual service")
+                    event("responsive_av_socket", confirmed=True)
+                return super().send(handler)
             def pace(self, writer, own):
                 nonlocal write_start
                 write_start = time.monotonic()
                 if not args.wire_timing:
                     return super().pace(writer, own)
-                class TimedWriter:
-                    def write(sink, block):
-                        result = writer.write(block)
-                        now = time.monotonic_ns() / 1e6
-                        if (self.live and (not wire or now - wire[-1] >= 250)
-                                and wire_tone(block, args.format)):
-                            wire.append(now)
-                        return result
-                return super().pace(TimedWriter(), own)
+                def accepted(block, now):
+                    writes.setdefault(own, []).append(now)
+                    if (not wire or now - wire[-1] >= 250) and wire_tone(block, args.format, marker_channel):
+                        wire.append(now)
+                return super().pace(TimedPayloadWriter(self, own, writer, source_audit or pcm_audit, accepted), own)
+        if args.wire_timing:
+            # Join in-flight writes before finalising the evidence or restoring
+            # the instrumented methods. The product socket timeout still applies.
+            class MeasuredServer(bridge.RoomServer):
+                daemon_threads = False
+            stack.enter_context(patch.object(bridge, "RoomServer", MeasuredServer))
         stack.enter_context(patch.object(bridge, stream_name, MeasuredStream))
         stack.enter_context(patch.object(bridge, "STATE", Path(folder)))
         stack.enter_context(patch.object(bridge, "emit", event))
@@ -242,15 +396,15 @@ def measure(args):
             if action == "SetAVTransportURI" and values.get("CurrentURI"):
                 require_idle()
             return original_av(instance, action, **values)
-        with patch.object(type(target), "av", guarded_av):
+        with patch.object(type(target), "av", guarded_av), stop_player_before_tap_release(
+                bridge, player, args.product_profile == "immediate"):
             options = SimpleNamespace(room=args.room, tap=args.tap, test_pid=player.pid,
                                       monitor_local=False, profile=args.product_profile or "adaptive", trim_ms=args.trim_ms,
                                       format="wav24" if native24 else "wav16",
                                       seconds=trial_seconds, recover=False)
             start = time.monotonic()
             bridge.run(options, target, stop)
-        close_child(meter)
-        reader.join(timeout=2)
+        source_result = source_audit.report() if source_audit is not None else None
     early_write, early_heard = [], []
     if args.startup_probe:
         # A two-second silent interval separates the two generated programmes.
@@ -276,12 +430,21 @@ def measure(args):
                             ("assessment", "covered_core_windows", "weak_core_windows",
                              "longest_weak_run_ms", "observed_tone_ms") if key in pulse}))
     checks = [pulse["assessment"] for pulse in details]
+    diagnostic = ({"envelope_audit": envelope_summary(markers, heard, pairs, envelopes, len(onsets))}
+                  if envelope_enabled else {})
     stats = next((e for e in events if e["event"] == "capture_stats"), {})
+    gaps = sorted(b-a for times in writes.values() for a, b in zip(times, times[1:]))
+    integrity = pcm_audit.report(stats) if pcm_audit is not None else {}
+    if source_result is not None:
+        diagnostic["source_pcm"] = source_result
     complete = (len(delays) == len(markers) == len(onsets) and len(ready) == 1
                 and (args.product_profile or ready[0]["trim_ms"] == args.trim_ms) and stats.get("sent_blocks", 0) > 0
                 and stats.get("underruns") == stats.get("dropped") == 0
                 and not any(e["event"] == "reconnecting" for e in events))
-    return dict(format=args.format, product_profile=args.product_profile,
+    result = dict(format=args.format, product_profile=args.product_profile, marker_channel=marker_channel,
+                responsive_av=args.responsive_av, programme_bed=args.programme_bed, dejitter_ms=args.dejitter_ms, pcm_integrity=integrity,
+                write_gaps_ms=({name: round(gaps[round(q*(len(gaps)-1))], 2)
+                                for name, q in (("p50", .5), ("p99", .99), ("max", 1))} if gaps else {}),
                 warmup="product" if args.product_profile else args.warmup,
                 riff_padding_bytes=args.riff_padding,
                 startup_probe=args.startup_probe,
@@ -298,7 +461,11 @@ def measure(args):
                 cushion_ms=ready[0]["cushion_ms"] if ready else (args.frame_reserve_ms if args.microframes else args.cushion_ms),
                 expected=len(onsets), captured=len(markers), heard=len(heard),
                 delays_ms=delays, median_ms=round(statistics.median(delays), 1) if len(delays) >= 5 else None,
-                complete=complete, events=events)
+                complete=complete, events=events, **diagnostic)
+    result["single_run_evidence"] = single_run_evidence(
+        result, wire_timing=args.wire_timing, pcm_requested=pcm_audit is not None,
+        source_requested=getattr(args, "source_pcm", False))
+    return result
 
 
 if __name__ == "__main__":
@@ -306,6 +473,8 @@ if __name__ == "__main__":
     parser.add_argument("--room", required=True, help="Explicitly selected, idle Sonos room ID")
     parser.add_argument("--tap", required=True, type=Path)
     parser.add_argument("--meter", required=True, type=Path)
+    parser.add_argument("--envelope-audit", action="store_true",
+                        help="Request optional pretrigger tone-edge diagnostics from the meter")
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 501, 5))
     parser.add_argument("--cushion-ms", type=int, default=80, choices=range(20, 121, 10))
     parser.add_argument("--format", default="wav16", choices=("wav16", "wav24", "aiff16", "aiff24", "wav32", "float32", "l24", "flac24", "flac-pad", "flac-preroll", "flac-both", "flac-fixed"))
@@ -316,19 +485,33 @@ if __name__ == "__main__":
     parser.add_argument("--quiet-gap", type=int, default=0, choices=range(0, 25),
                         help="Additional silent seconds between the fourth and fifth pulse")
     parser.add_argument("--microframes", action="store_true", help="Send 5 ms native capture chunks immediately")
-    parser.add_argument("--warmup", choices=("standard", "short", "paired", "tail"), default="standard")
+    parser.add_argument("--warmup", choices=("standard", "short", "paired", "tail", "gradual"), default="standard")
     parser.add_argument("--riff-padding", choices=(0, 16384, 65536), type=int, default=0,
                         help="Size of an experimental JUNK chunk before WAV24 data")
     parser.add_argument("--product-profile", choices=("adaptive", "stable", "fast", "immediate"),
                         help="Use the actual app profile, including its initial trim and cushion")
-    parser.add_argument("--pulse-sets", choices=(1, 2, 3, 4), type=int, default=1,
+    parser.add_argument("--responsive-av", action="store_true",
+                        help="Request Darwin responsive audiovisual service on the selected HTTP socket")
+    parser.add_argument("--pulse-sets", choices=range(1, 31), type=int, default=1,
                         help="Repeat the eight-pulse programme every nine seconds")
+    parser.add_argument("--marker-channel", choices=("both", "left", "right"), default="both",
+                        help="Mix calibration tones into the selected synthetic source channels")
+    parser.add_argument("--programme-bed", action="store_true", help="Add low-level stereo PCM24 between the tones")
+    parser.add_argument("--dejitter-ms", choices=(0, 5, 10), type=int, default=0,
+                        help="Clock live writes from sample deadlines with the specified lead")
     parser.add_argument("--frame-reserve-ms", type=int, default=0, choices=(0, 10, 20),
                         help="Pace 5 ms writes with this much live capture in reserve")
+    parser.add_argument("--source-pcm", action="store_true", help="Compare the generated programme against live HTTP PCM24")
     parser.add_argument("--wire-timing", action="store_true", help="Timestamp synthetic pulse writes on the HTTP connection")
     parser.add_argument("--startup-probe", action="store_true",
                         help="Play short lead-in pips to measure time from connection request to first audible pip")
     options = parser.parse_args()
+    if options.responsive_av and sys.platform != "darwin":
+        parser.error("--responsive-av requires macOS")
+    if options.source_pcm and not (options.wire_timing and options.programme_bed and options.format == "wav24"
+                                   and hasattr(bridge, "wave_format")
+                                   and (options.microframes or options.product_profile == "immediate")):
+        parser.error("--source-pcm requires native WAV24, --wire-timing, --programme-bed and a 5 ms sender")
     if options.startup_probe and not options.wire_timing:
         parser.error("--startup-probe requires --wire-timing")
     if options.warmup != "standard" and (not options.microframes or options.frame_reserve_ms):
@@ -338,8 +521,10 @@ if __name__ == "__main__":
     if options.product_profile and (options.format not in {"wav16", "wav24"} or options.microframes
                                     or options.quiet or options.live_zero or options.pacing != "standard"):
         parser.error("--product-profile requires the original app transport")
-    if 18 + options.quiet_gap + 9 * (options.pulse_sets - 1) + (8 if options.format.startswith("flac") else 0) > 52:
-        parser.error("Pulse sequence exceeds the detector's 60-second observation limit")
+    if options.dejitter_ms and (not options.microframes or options.frame_reserve_ms):
+        parser.error("--dejitter-ms requires --microframes without a frame reserve")
+    if 18 + options.quiet_gap + 9 * (options.pulse_sets - 1) + (8 if options.format.startswith("flac") else 0) > 292:
+        parser.error("Pulse sequence exceeds the detector's 300-second observation limit")
     if options.frame_reserve_ms and not options.microframes:
         parser.error("--frame-reserve-ms requires --microframes")
     if options.microframes and (options.format not in {"wav16", "wav24"} or options.pacing != "standard" or options.live_zero or options.quiet):
@@ -352,6 +537,10 @@ if __name__ == "__main__":
         parser.error("Alternate pacing modes are tested only with WAV16")
     if options.quiet and options.format != "wav16":
         parser.error("--quiet is a WAV16 experiment")
+    try:
+        validate_warmup(options)
+    except ValueError as exc:
+        parser.error(str(exc))
     def interrupt(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)

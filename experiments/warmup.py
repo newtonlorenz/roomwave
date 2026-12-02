@@ -14,6 +14,16 @@ def deadlines(mode, trim_ms):
         # Give the renderer 800 ms of normal audio, then drain in a single stage.
         blocks = 170 if trim_ms <= 400 else 190
         stages = [(80, 5, trim_ms)]
+    elif mode == 'gradual':
+        if not 0 <= trim_ms <= 500 or trim_ms % 5:
+            raise ValueError('Unsupported trim for this startup schedule')
+        # 800 ms at normal cadence, then ~2500 ms of even drain, then 200 ms
+        # at normal cadence. Round the drain count to complete 10 ms chunks.
+        lead, tail = 80, 20
+        drain = (2500 - trim_ms + 5) // 10
+        blocks = lead + drain + tail
+        return [(10 * i + trim_ms * min(drain, max(0, i - lead)) / drain) / 1000
+                for i in range(blocks + 1)]
     elif mode == 'paired':
         # Retain two distinct drain periods, with a shorter interval between
         # them and 200 ms to settle after a 375 ms trim.

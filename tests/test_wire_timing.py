@@ -19,6 +19,14 @@ class WireTiming(unittest.TestCase):
         heard = [123, 653, 950, 2603, 4083]
         self.assertEqual(acoustic.matched_indices(onsets, heard, 600), [(0, 0), (1, 1), (3, 3), (4, 4)])
 
+    def test_downstream_mean_includes_only_unique_matched_writes(self):
+        writes = [1000, 1530, 2740, 3480, 4960]
+        heard = [1120, 1660, 2070, 3590, 5075]
+        self.assertEqual(acoustic.downstream_timing(writes, heard),
+                         {"matched": 4, "mean_ms": 118.8, "delays_ms": [120, 130, 110, 115]})
+        self.assertEqual(acoustic.downstream_timing(writes, []),
+                         {"matched": 0, "mean_ms": None, "delays_ms": []})
+
     def test_first_audible_pip_requires_a_unique_acoustic_match_to_first_write(self):
         first = acoustic.startup_landmark
         self.assertEqual(first([2200, 2520], [2330, 2650], 100, [130, 134]), 2230)

@@ -13,6 +13,9 @@ from programme_bed import RATE, SCALE, SILENT_FRAMES
 CARRIERS = (400, 800, 2400)
 STEP_MS = 200
 VOICE_GAINS = (.065, .05, .035)
+# Calibrated against the standard phrase peak in PCM24 codes. Keep the
+# louder music-only peak within the existing timing pip amplitude.
+STRONG_MUSIC_GAIN = (8500 * 256 - 2) / 1004098
 LEVELS = (.25, .55, 1.0)
 _rng = random.Random(73041)
 SCORE = tuple(tuple(_rng.choice(LEVELS) for _ in CARRIERS) for _ in range(64))
@@ -29,17 +32,18 @@ def levels_at(ms):
     return tuple((a + (b - a) * crossfade) * sustain for a, b in zip(prev, now))
 
 
-@functools.lru_cache(maxsize=1)
-def _phrase():
+@functools.lru_cache(maxsize=2)
+def _phrase(stronger=False):
     """Render a bounded 12.8 s phrase once, including actual PCM24 low bits."""
     frames = RATE * STEP_MS // 1000
     phase = [math.tau * i / RATE for i in range(frames)]
     # Each voice has a fundamental shared across the stereo pair and distinct
     # harmonic content and panning. Reserve the frequency region of the pip.
+    voice_gains = tuple(g * STRONG_MUSIC_GAIN for g in VOICE_GAINS) if stronger else VOICE_GAINS
     waves = []
     for side in range(2):
         voices = []
-        for band, (freq, gain, harmonic) in enumerate(zip(CARRIERS, VOICE_GAINS, (200, 3200, 4800))):
+        for band, (freq, gain, harmonic) in enumerate(zip(CARRIERS, voice_gains, (200, 3200, 4800))):
             pan = (1, .7, .85)[band] if side == 0 else (.7, 1, .85)[band]
             voices.append([gain * pan * (math.sin(freq * t) + .25 * math.sin(harmonic * t + side * .3))
                            for t in phase])
@@ -62,11 +66,11 @@ def _phrase():
     return bytes(data)
 
 
-def make_music(frames):
+def make_music(frames, stronger=False):
     data = bytearray(frames * 6)
     start = SILENT_FRAMES * 6
     if len(data) > start:
-        phrase = _phrase()
+        phrase = _phrase(stronger)
         for offset in range(start, len(data), len(phrase)):
             count = min(len(phrase), len(data) - offset)
             data[offset:offset + count] = phrase[:count]

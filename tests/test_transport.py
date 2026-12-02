@@ -38,6 +38,13 @@ class AudioTests(unittest.TestCase):
                 self.assertEqual(bridge.initial_buffer("fast", trim, False, fmt), (trim, 4))
                 self.assertEqual(bridge.initial_buffer("immediate", trim, False, fmt), (trim, 0))
 
+    def test_trial_uses_lab_trim_and_paced_buffer_only_for_manual_wav24(self):
+        self.assertEqual(bridge.initial_buffer("trial355", 225, False, "wav24"), (355, 8))
+        with self.assertRaises(bridge.ConfigurationError):
+            bridge.initial_buffer("trial355", 225, False, "wav16")
+        self.assertTrue(bridge.requires_idle_source(SimpleNamespace(profile="trial355", recover=False)))
+        self.assertFalse(bridge.requires_idle_source(SimpleNamespace(profile="adaptive", recover=False)))
+
     def test_wav_description(self):
         header = struct.unpack("<4sI4s4sIHHIIHH4sI", bridge.HEADER)
         self.assertEqual(header[5:11], (1, 2, 48000, 192000, 4, 16))

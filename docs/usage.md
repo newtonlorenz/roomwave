@@ -36,6 +36,12 @@ The two experimental modes in 0.7.0 use the selected room's saved Adaptive trim 
 
 Select a mode while disconnected. If music breaks up, return to **Adaptive**. A speaker can have audible gaps while the Mac reports clean writes. The app no longer tightens speaker buffering solely because the Mac sender has gone two minutes without an error.
 
+### Try the 355 ms listening setting
+
+Disconnect Roomwave, select the room, and choose **Audio format → Higher resolution (24-bit WAV, experimental)**. Under **Buffering**, select **355 ms listening trial (24-bit WAV)**, then choose **Connect**. The app remembers the trial for manual connections to that room and yields if another source owns it. Selecting 16-bit audio clears the trial. Login and recovery use Adaptive buffering.
+
+The setting keeps the 80 ms Mac buffer and sends 10 ms chunks. It requests 355 ms of speaker startup trim. In tests on one Sonos One pair, matched tone onsets averaged 129–135 ms from the socket write to the microphone over three connections with the stronger synthetic programme. The long run and reconnect both had brief tone dips. Return to Adaptive if you hear breakup. [Trial results](../experiments/music-trim.md)
+
 ## Read the latency while music plays
 
 Open Roomwave’s menu while connected. **Mac sender delay** shows the average over the last five seconds, from a complete block reaching the bridge to the Mac finishing its socket write. It includes local buffering and conversion. Warm-up, substituted filler and blocks from previous connections are excluded. The LAN and the speaker add further delay.

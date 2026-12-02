@@ -642,6 +642,10 @@ def remember(path, data):
     os.replace(tmp, path)
 
 
+def requires_idle_source(args):
+    return args.recover or getattr(args, "auto_connect", False) or getattr(args, "profile", None) == "trial355"
+
+
 def supervise(args, target, cap, stream, url, previous, stop):
     profile = getattr(args, "profile", "adaptive")
     if profile == "immediate" and args.recover:
@@ -662,7 +666,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
                                    "Recovery uses 16-bit WAV. " + str(exc)) from exc
             raise
 
-    if (args.recover or getattr(args, "auto_connect", False)) and not can_recover(target, previous):
+    if requires_idle_source(args) and not can_recover(target, previous):
         raise SourceChanged()
     if stop.is_set():
         return
@@ -809,6 +813,10 @@ def handle_volume_input(descriptor, target, stream, url, stop):
 
 
 def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
+    if profile == "trial355" and not recovering:
+        if audio_format != "wav24":
+            raise ConfigurationError("The 355 ms listening trial requires 24-bit WAV.")
+        return 355, 8
     if profile == "stable":
         return 0, 12
     if not recovering and profile in {"fast", "immediate"}:
@@ -828,7 +836,7 @@ def run(args, target, stop):
         previous = record["uri"] if record["room"] == args.room else None
     except (OSError, KeyError, ValueError, TypeError):
         previous = None
-    if (args.recover or getattr(args, "auto_connect", False)) and not can_recover(target, previous):
+    if requires_idle_source(args) and not can_recover(target, previous):
         raise SourceChanged()
     trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover, getattr(args, "format", "wav16"))
     immediate = args.profile == "immediate" and not args.recover
@@ -904,7 +912,7 @@ def main():
     parser.add_argument("command", choices=["run"])
     parser.add_argument("--room", required=True)
     parser.add_argument("--tap", required=True, type=Path)
-    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast", "immediate"])
+    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast", "immediate", "trial355"])
     parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16",
                         help="Stereo PCM precision; automatic recovery uses compatible WAV16")
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 351, 25))
@@ -915,6 +923,8 @@ def main():
     parser.add_argument("--system-volume-input", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--seconds", type=int, default=0)
     args = parser.parse_args()
+    if args.profile == "trial355" and (args.recover or args.auto_connect or args.format != "wav24"):
+        parser.error("The 355 ms listening trial requires a manual connection and --format wav24.")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())

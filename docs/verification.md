@@ -1,5 +1,9 @@
 # Roomwave verification history
 
+## 0.8.0 listening trial
+
+The 355 ms startup-trim setting uses the pacing and format tested on a bonded Sonos One pair. The longer run averaged 129.2 ms from Mac socket write to microphone, with five brief tone dips. The first run after it reconnected averaged 132.5 ms, with two dips. [Method, controls and measurements](../experiments/music-trim.md)
+
 ## 0.7.0 music and latency checks
 
 On a Mac Studio, a localhost HTTP receiver read two fresh 5-second WAV24 streams per setting and scenario. Each 10 ms block carried a sequence marker and a timestamp from the synthetic source. Both senders used 350 ms of startup trim. The timings run from the source block's nominal completion to the receiver reading it. They exclude the speaker.

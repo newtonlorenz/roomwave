@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0"><img alt="Download the 0.7.0 preview for Apple silicon" src="https://img.shields.io/badge/Download-0.7.0%20preview-eb7863?style=for-the-badge"></a>
+  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0"><img alt="Download the 0.8.0 preview for Apple silicon" src="https://img.shields.io/badge/Download-0.8.0%20preview-eb7863?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 ## Quick start
 
-1. Download the [Apple silicon preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0), unzip it and move **Roomwave.app** to `~/Applications`. Open it and allow Local Network and System Audio Recording when macOS asks.
+1. Download the [Apple silicon preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0), unzip it and move **Roomwave.app** to `~/Applications`. Open it and allow Local Network and System Audio Recording when macOS asks.
 2. Open the **Roomwave** menu, select your Sonos room and choose **Connect**. A manual connection replaces the selected room’s current source.
 3. Play something on your Mac. In Spotify’s device picker, select the Mac. Use your Mac’s volume keys or Control Centre to adjust the room.
 
@@ -53,6 +53,8 @@ For Intel builds, checksum verification and Gatekeeper details, see the [install
 <img src="docs/media/roomwave-benchmarks.png" alt="Roomwave 0.4.1 measured 138.7 milliseconds from capture to microphone and passed continuity on 32 of 32 tones. Time to first sound after discovery was 3.58 seconds with the earlier schedule and 2.62 seconds with the 0.4.1 release." width="100%">
 
 These 48 kHz WAV24 measurements come from one Mac Studio and one Sonos One stereo pair. Room and network conditions affect results. In a separate fast trial, 118.7 ms came with dips in 11 of 32 tones. Follow the [release measurements](experiments/startup.md), [stability trials](experiments/stability.md) and [raw trial data](experiments/startup-results.json).
+
+The 0.8.0 preview includes a 355 ms startup-trim listening trial. On the same pair it averaged **129.2 ms from Mac socket write to microphone** over a 3 min 51 s stream. Five of 200 test tones had brief dips. [Long-session and reconnect results](experiments/music-trim.md)
 
 ## How it works
 

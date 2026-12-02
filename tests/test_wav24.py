@@ -51,7 +51,7 @@ class PackedWave(unittest.TestCase):
     def test_normal_and_recovery_transport(self):
         cases = [("adaptive", False, "wav24", 24), ("adaptive", True, "wav24", 16),
                  ("immediate", False, "wav16", 16), ("immediate", False, "wav24", 24),
-                 ("immediate", True, "wav24", 16)]
+                 ("immediate", True, "wav24", 16), ("trial355", False, "wav24", 24)]
         for profile, recovering, requested, bits in cases:
             with self.subTest(profile=profile, recovering=recovering, requested=requested), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
@@ -123,6 +123,9 @@ while True:
                     self.assertEqual(ready[0]["step_ms"], 5)
                     self.assertEqual(ready[0]["cushion_ms"], 0)
                     self.assertEqual(ready[0]["trim_ms"], 350)
+                elif profile == "trial355":
+                    self.assertNotIn("step_ms", ready[0])
+                    self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), (355, 80))
                 elif recovering:
                     self.assertNotIn("step_ms", ready[0])
                     self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), (350, 80))

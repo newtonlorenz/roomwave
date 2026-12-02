@@ -78,6 +78,26 @@ python3 experiments/acoustic.py --room '<chosen room ID>' \
   --wire-timing --music-probe --pulse-sets 2
 ```
 
+To repeat the 355 ms listening trial, keep the same room volume and microphone position for each connection. In the following macOS shell example, set `room` to an explicitly selected idle room ID. Each invocation connects afresh. With 48 kHz WAV24, Adaptive uses 10 ms live writes and an 80 ms local cushion. The trial changes the startup trim to 355 ms.
+
+```sh
+room='<chosen room ID>'
+trial() {
+  python3 experiments/acoustic.py --room "$room" \
+    --tap ~/Applications/Roomwave.app/Contents/Resources/audiotee \
+    --meter build/roomwave-meter --product-profile adaptive --trim-ms 355 \
+    --format wav24 --wire-timing --music-probe "$@"
+}
+trial --pulse-sets 3
+trial --stronger-music --pulse-sets 2
+trial --stronger-music --pulse-sets 25
+trial --stronger-music --pulse-sets 6
+```
+
+The optional stronger fixture raises the synthetic music bed by 6.72 dB. The timing tones, room volume and detector thresholds stay fixed. For the other screened settings, substitute 350, 360 or 365 for 355. For a reference, use 225 ms before and after the trials.
+
+With `--wire-timing`, `downstream_timing.mean_ms` is the mean from completed socket write to microphone onset, independently paired within a 1.2 second search window. The diagnostic includes individual delays and `matched`, so a partial run can still provide timings. Compare this count with `expected` and inspect `single_run_evidence` before treating a run as clean.
+
 The JSON reports the arithmetic mean and median capture-to-microphone delay across matched pips when at least five match. Check `matched_onsets` against `expected`. A fast average can coexist with missing sound. The separate `music_probe` result includes the time actually assessed between pips and the longest deep dip. A pass requires the level pattern to track in all three measured bands and complete microphone coverage. A dip requires a drop of more than 12 dB in all three bands for two consecutive 5 ms windows. Room reflections and ambient sound can mask losses. A single microphone can also miss a fault affecting just one speaker. Use a repeat from a fresh connection and a music listening check before selecting a setting.
 
 The meter sends three narrow-band magnitudes per window to the local analysis process. The result contains summary counts, durations and a correlation score. It contains no microphone samples. Run `python3 -m unittest discover -s tests -p test_music_probe.py` to exercise the Swift meter entirely offline with clean delayed PCM, an injected 30 ms mute between pips, and missing microphone data.

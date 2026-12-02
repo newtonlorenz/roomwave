@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0)
+
+- Try 355 ms of speaker startup trim on a selected room with 24-bit WAV, 10 ms writes and an 80 ms Mac buffer. Adaptive remains the default.
+- Added results from six downstream comparisons and sixteen longer-session, screening and reconnect trials, plus a stronger synthetic music fixture for reproducing the measurements. [Trial results](experiments/music-trim.md)
+
 ## [0.7.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0)
 
 - See the five-second average Mac sender delay or request a short, local microphone estimate of playback delay during music.

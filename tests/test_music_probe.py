@@ -56,6 +56,32 @@ func runMeterFixtures() {
 
 
 class MusicProbeTests(unittest.TestCase):
+    def test_stronger_music_preserves_quiet_lead_in_and_marker_amplitude(self):
+        frames = music_probe.SILENT_FRAMES + 480
+        standard = music_probe.make_music(frames)
+        stronger = music_probe.make_music(frames, stronger=True)
+        start = music_probe.SILENT_FRAMES * 6
+        self.assertEqual(stronger[:start], bytes(start))
+        self.assertEqual(standard, music_probe.make_music(frames))
+        for i in range(start, len(stronger), 3):
+            old = int.from_bytes(standard[i:i+3], "little", signed=True)
+            new = int.from_bytes(stronger[i:i+3], "little", signed=True)
+            self.assertLessEqual(abs(new - old * music_probe.STRONG_MUSIC_GAIN), 2)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.wav"
+            acoustic.make_signal(path, [9], music=True, stronger_music=True)
+            with wave.open(str(path), "rb") as wav:
+                wav.setpos(9 * music_probe.RATE)
+                mixed = wav.readframes(480)
+            bed = music_probe.make_music(9 * music_probe.RATE + 480, stronger=True)[-len(mixed):]
+            for i in range(0, len(mixed), 6):
+                marker = int.from_bytes(mixed[i:i+3], "little", signed=True) - int.from_bytes(bed[i:i+3], "little", signed=True)
+                self.assertLessEqual(abs(marker), 8500 * 256)
+            for data, expected in ((bed, False), (mixed, True)):
+                samples = [int.from_bytes(data[i:i+3], "little", signed=True) / music_probe.SCALE
+                           for i in range(0, len(data), 6)]
+                self.assertEqual(music_probe.contains_pip(samples), expected)
+
     def test_alignment_and_weak_or_flat_ambient_are_unverified(self):
         onsets = acoustic.ONSETS
         heard = [1000*t + 170 for t in onsets]

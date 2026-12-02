@@ -27,13 +27,13 @@ ONSETS = (9, 9.53, 10.74, 11.48, 12.96, 13.87, 14.51, 15.69)
 RATE = 48000
 
 
-def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both", music=False):
+def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both", music=False, stronger_music=False):
     # Generate true 24-bit input for every candidate, including the WAV16 control.
     from programme_bed import add_pulse, make_bed
     frames = round((onsets[-1] + 4) * RATE)
     if music:
         from music_probe import make_music
-        data = make_music(frames)
+        data = make_music(frames, stronger=stronger_music)
     else:
         data = make_bed(frames) if programme else bytearray(frames * 6)
     tones = [(t, 4800) for t in onsets]
@@ -70,6 +70,14 @@ def matched_indices(markers, heard, max_delay_ms):
             if (len(hits), -deviation) > (len(best), -scatter):
                 best, scatter = hits, deviation
     return best
+
+
+def downstream_timing(writes, heard):
+    """Match the two downstream landmarks independently of the capture detector."""
+    pairs = matched_indices(writes, heard, 1200)
+    delays = [round(heard[j] - writes[i], 2) for i, j in pairs]
+    return dict(matched=len(delays), delays_ms=delays,
+                mean_ms=round(statistics.mean(delays), 1) if delays else None)
 
 
 def capture_marker_samples(raw, marker_channel):
@@ -282,6 +290,7 @@ def measure(args):
     envelope_enabled = getattr(args, "envelope_audit", False)
     marker_channel = getattr(args, "marker_channel", "both")
     music = getattr(args, "music_probe", False)
+    stronger_music = getattr(args, "stronger_music", False)
     music_windows = [] if music else None
     if music:
         from music_probe import assess, contains_pip
@@ -307,7 +316,7 @@ def measure(args):
         events.append(dict(event=kind, **fields))
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
         path = Path(folder) / "signal.wav"
-        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel, music)
+        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel, music, stronger_music)
         source_audit = None
         if getattr(args, "source_pcm", False):
             from source_pcm import SourcePCM
@@ -468,6 +477,9 @@ def measure(args):
         # independent markers agree in order and there are no extra detections.
         aligned = [heard[j] for _, j in pairs] if len(markers) == len(heard) == len(onsets) else []
         diagnostic["music_probe"] = assess(music_windows, onsets, aligned)
+        diagnostic["music_level"] = "stronger" if stronger_music else "standard"
+    if args.wire_timing:
+        diagnostic["downstream_timing"] = downstream_timing(wire, heard)
     stats = next((e for e in events if e["event"] == "capture_stats"), {})
     gaps = sorted(b-a for times in writes.values() for a, b in zip(times, times[1:]))
     integrity = pcm_audit.report(stats) if pcm_audit is not None else {}
@@ -536,6 +548,7 @@ if __name__ == "__main__":
                         help="Mix calibration tones into the selected synthetic source channels")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--music-probe", action="store_true", help="Play a rhythmic stereo chord and check for deep acoustic dips between the timing tones")
+    parser.add_argument("--stronger-music", action="store_true", help="Raise only the music probe bed by 6.72 dB; keep timing pips and room volume unchanged")
     source.add_argument("--programme-bed", action="store_true", help="Add low-level stereo PCM24 between the tones")
     parser.add_argument("--dejitter-ms", choices=(0, 5, 10), type=int, default=0,
                         help="Clock live writes from sample deadlines with the specified lead")
@@ -546,6 +559,8 @@ if __name__ == "__main__":
     parser.add_argument("--startup-probe", action="store_true",
                         help="Play short lead-in pips to measure time from connection request to first audible pip")
     options = parser.parse_args()
+    if options.stronger_music and not options.music_probe:
+        parser.error("--stronger-music requires --music-probe")
     if options.music_probe and options.format not in {"wav16", "wav24"}:
         parser.error("--music-probe supports native WAV16 and WAV24")
     if options.responsive_av and sys.platform != "darwin":

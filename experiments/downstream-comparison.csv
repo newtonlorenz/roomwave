@@ -1,0 +1,7 @@
+trial,format,local_cushion_ms,startup_trim_ms,live_write_ms,matched_socket_to_mic_markers,mean_socket_to_mic_ms,median_socket_to_mic_ms,continuous_tones,interrupted_tones,unverified_tones,music_assessment,music_assessed_ms,paired_music_assessment,paired_music_assessed_ms,tcp_median_smoothed_rtt_ms,tcp_retransmitted_bytes_during_samples,sender_dropped,sender_underruns
+control,48 kHz stereo WAV24,80,225,10,16,268.01,267.84,16,0,0,no_deep_dips_detected,12690,,,1.0,0,0,0
+candidate375,48 kHz stereo WAV24,80,375,10,16,121.14,118.35,14,2,0,unverified,,unverified,,1,0,0,0
+candidate-repeat,48 kHz stereo WAV24,80,365,10,16,119.07,117.47,14,2,0,no_deep_dips_detected,12690,no_additional_deep_dips_detected,12595,1,0,0,0
+control-repeat,48 kHz stereo WAV24,80,225,10,16,260.87,260.66,16,0,0,no_deep_dips_detected,12690,,,1.0,0,0,0
+375-five,48 kHz stereo WAV24,80,375,5,16,120.16,111.36,9,7,0,unverified,,unverified,,4,0,0,0
+365-five,48 kHz stereo WAV24,80,365,5,16,129.71,126.1,10,6,0,unverified,,unverified,,4,0,0,0

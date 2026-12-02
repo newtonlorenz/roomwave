@@ -3,9 +3,9 @@ import Darwin
 import ServiceManagement
 
 private enum BufferProfile: String, CaseIterable {
-    case adaptive, stable, fast, immediate
+    case adaptive, stable, fast, immediate, trial355
 
-    var usesAdaptiveRecovery: Bool { self == .fast || self == .immediate }
+    var usesAdaptiveRecovery: Bool { self == .fast || self == .immediate || self == .trial355 }
 
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ private enum BufferProfile: String, CaseIterable {
         case .stable: return "Conservative"
         case .fast: return "Lower latency (experimental)"
         case .immediate: return "Minimum delay (experimental)"
+        case .trial355: return "355 ms listening trial (24-bit WAV)"
         }
     }
 }
@@ -114,12 +115,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var rooms = [Room]()
     private var selected: String? { defaults.string(forKey: "room") }
+    private var trialRooms: Set<String> {
+        get { Set(defaults.stringArray(forKey: "trial355Rooms") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "trial355Rooms") }
+    }
     private var bufferProfile: BufferProfile {
+        if let room = selected, trialRooms.contains(room),
+           AudioFormat.preference(for: room, in: defaults) == .higherResolution {
+            return .trial355
+        }
         if let room = selected, (defaults.stringArray(forKey: "minimumDelayRooms") ?? []).contains(room) {
             return .immediate
         }
         if let saved = defaults.string(forKey: "bufferProfile"),
-           let profile = BufferProfile(rawValue: saved), profile != .immediate {
+           let profile = BufferProfile(rawValue: saved), profile != .immediate, profile != .trial355 {
             return profile
         }
         // Earlier releases stored Adaptive/Conservative as a boolean.
@@ -274,6 +283,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             option.representedObject = profile.rawValue
             option.state = profile == bufferProfile ? .on : .off
             if profile == .immediate { option.isEnabled = selected != nil }
+            if profile == .trial355 {
+                option.isEnabled = selected != nil && preferred == .higherResolution
+                option.toolTip = "For manual connections. Choose 24-bit WAV first. The trial drains 355 ms at startup and keeps an 80 ms Mac buffer."
+            }
         }
         let login = row("Open at login", #selector(toggleLogin))
         switch SMAppService.mainApp.status {
@@ -408,6 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let value = sender.representedObject as? String, let format = AudioFormat(rawValue: value)
         else { return }
         var values = defaults.dictionary(forKey: "formatByRoom") ?? [:]
+        if format == .standard { trialRooms.remove(room) }
         values[room] = format.rawValue
         defaults.set(values, forKey: "formatByRoom")
         render()
@@ -419,11 +433,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // This override belongs to one room. Existing global profiles keep their
         // original behaviour when a different room is selected.
         var minimumDelayRooms = Set(defaults.stringArray(forKey: "minimumDelayRooms") ?? [])
-        if profile == .immediate {
+        if profile == .trial355 {
+            guard let room = selected, AudioFormat.preference(for: room, in: defaults) == .higherResolution else { return }
+            minimumDelayRooms.remove(room)
+            trialRooms.insert(room)
+        } else if profile == .immediate {
             guard let room = selected else { return }
+            trialRooms.remove(room)
             minimumDelayRooms.insert(room)
         } else {
-            if let room = selected { minimumDelayRooms.remove(room) }
+            if let room = selected {
+                minimumDelayRooms.remove(room)
+                trialRooms.remove(room)
+            }
             defaults.set(profile.rawValue, forKey: "bufferProfile")
             if profile != .fast { defaults.set(profile == .adaptive, forKey: "adaptive") }
         }
@@ -476,14 +498,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             finish("Capture helper missing"); return
         }
         let chosenProfile = bufferProfile
-        let profile: BufferProfile = recovering && chosenProfile.usesAdaptiveRecovery ? .adaptive : chosenProfile
+        let useAdaptive = (recovering && chosenProfile.usesAdaptiveRecovery) ||
+            (connectingOnLaunch && chosenProfile == .trial355)
+        let profile: BufferProfile = useAdaptive ? .adaptive : chosenProfile
         var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", profile.rawValue]
         let preferred = AudioFormat.preference(for: room, in: defaults)
         let requestedFormat: AudioFormat = recovering ? .standard : preferred
         if requestedFormat == .higherResolution { arguments += ["--format", requestedFormat.rawValue] }
         if recovering { arguments.append("--recover") }
         if connectingOnLaunch { arguments.append("--auto-connect") }
-        if profile != .stable, let trim = defaults.dictionary(forKey: "trimByRoom")?[room] as? Int,
+        if profile != .stable, profile != .trial355, let trim = defaults.dictionary(forKey: "trimByRoom")?[room] as? Int,
            (0...350).contains(trim), trim % 25 == 0 {
             arguments += ["--trim-ms", String(trim)]
         }
@@ -542,7 +566,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if activeFormat == .standard && AudioFormat.preference(for: room, in: defaults) == .higherResolution {
                 status += adaptiveRecovery ? " · 16-bit WAV" : " · 16-bit WAV recovery"
             }
-            if adaptiveRecovery { status += " · adaptive recovery" }
+            if profile == .trial355 { status += " · 355 ms trim trial" }
+            if adaptiveRecovery {
+                status += bufferProfile == .trial355 ? " · Adaptive" : " · adaptive recovery"
+            }
             saveTrim?.cancel()
             if profile == .adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
                 // A short-lived stream is poor evidence for remembering a setting.

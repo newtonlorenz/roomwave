@@ -188,6 +188,25 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(defaults.stringArray(forKey: "minimumDelayRooms") == ["other-room"])
     precondition(defaults.dictionary(forKey: "formatByRoom")?["other-room"] as? String == "wav24")
     precondition(defaults.dictionary(forKey: "formatByRoom")?["test-room"] as? String == "wav16")
+    let trial = "355 ms listening trial (24-bit WAV)"
+    let buffering = { root.item(withTitle: "Buffering")!.submenu! }
+    precondition(buffering().item(withTitle: trial)?.isEnabled == false)
+    activate(higher, in: root.item(withTitle: "Audio format")!.submenu!)
+    activate(trial, in: buffering())
+    precondition(buffering().item(withTitle: trial)?.state == .on)
+    precondition(defaults.stringArray(forKey: "trial355Rooms") == ["test-room"])
+    defaults.set(["test-room": 175], forKey: "trimByRoom")
+    activate("Connect", in: root)
+    expect("Explicit listening trial") { root.items.first?.title == "Connected · 24-bit WAV · 355 ms trim trial" }
+    precondition(arguments().last?.suffix(4) == ["--profile", "trial355", "--format", "wav24"])
+    waitForVolumeSample()
+    precondition(defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 175)
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Trial wake uses Adaptive") { root.items.first?.title == "Connected · 16-bit WAV · Adaptive" }
+    precondition(arguments().last?.suffix(5) == ["--profile", "adaptive", "--recover", "--trim-ms", "175"])
+    activate("Disconnect", in: root)
+    expect("Stop trial recovery") { root.items.first?.title == "Disconnected" }
     let launchOption = "Connect to saved room on launch"
     precondition(root.item(withTitle: launchOption)?.state == .off)
     activate(launchOption, in: root)
@@ -204,6 +223,12 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(arguments().count == startCount + 1)
     precondition(arguments().last?.contains("--auto-connect") == true)
     precondition(arguments().last?.contains("--recover") == false)
+    precondition(arguments().last?.contains("adaptive") == true && arguments().last?.contains("trial355") == false)
+
+    activate(standard, in: root.item(withTitle: "Audio format")!.submenu!)
+    precondition(defaults.stringArray(forKey: "trial355Rooms") == [])
+    precondition(buffering().item(withTitle: trial)?.isEnabled == false)
+    precondition(buffering().item(withTitle: "Conservative")?.state == .on)
 
     mode("transient")
     startCount = arguments().count

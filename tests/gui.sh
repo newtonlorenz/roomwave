@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 directory = Path(os.environ["ROOMWAVE_GUI_TEST_DIR"])
@@ -34,6 +35,12 @@ with (directory / "args").open("a") as output:
     print(json.dumps(sys.argv[1:]), file=output)
 mode = (directory / "mode").read_text()
 if mode == "live":
+    def record_volume():
+        for line in sys.stdin:
+            with (directory / "system-volume").open("a") as output:
+                print(json.dumps(json.loads(line)), file=output)
+
+    threading.Thread(target=record_volume, daemon=True).start()
     print(json.dumps({"event": "live_ready", "trim_ms": 350}), flush=True)
     print(json.dumps({"event": "adaptive_trim", "trim_ms": 225}), flush=True)
     time.sleep(120)

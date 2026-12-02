@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ServiceManagement
 
 private enum BufferProfile: String, CaseIterable {
@@ -42,7 +43,7 @@ private struct Room: Decodable {
 // Launch the exact helper installed with this app. Keep device output out of
 // Console, and ignore user Python packages and environment overrides.
 private enum Helpers {
-    static func process(_ script: String, _ arguments: [String]) throws -> (Process, Pipe) {
+    static func process(_ script: String, _ arguments: [String], input: Pipe? = nil) throws -> (Process, Pipe) {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
         let bundledPython = resources.appendingPathComponent("python")
         let process = Process()
@@ -55,7 +56,7 @@ private enum Helpers {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = input.map { $0 as Any } ?? FileHandle.nullDevice
         try process.run()
         return (process, output)
     }
@@ -97,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var volume: Int?
     private var volumeBusy = false
     private var volumeVersion = 0
+    private var volumeInput: FileHandle?
+    private var volumeTimer: Timer?
+    private var systemVolumeFailed = false
+    private var lastOutputLevel: OutputLevel?
+    var readOutputLevel = OutputLevel.read
+    private var useSystemVolume: Bool { defaults.object(forKey: "useSystemVolume") as? Bool ?? true }
 
     private var activeFormat: AudioFormat?
     private var engine: Process?
@@ -183,6 +190,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         box.frame = NSRect(x: 0, y: 0, width: 265, height: 30)
         sliderItem.view = box
         menu.addItem(sliderItem)
+        let nativeVolume = row("Use Mac volume controls", #selector(toggleSystemVolume))
+        nativeVolume.state = useSystemVolume ? .on : .off
+        nativeVolume.toolTip = "During Roomwave playback, changes adjust the Sonos room relative to its current level."
+        if volumeTimer != nil && (lastOutputLevel == nil || systemVolumeFailed) {
+            row("Mac volume unavailable · use the slider")
+        }
         menu.addItem(.separator())
 
         let formats = row("Audio format")
@@ -271,6 +284,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func toggleSystemVolume() {
+        defaults.set(!useSystemVolume, forKey: "useSystemVolume")
+        stopVolumeMonitoring()
+        if activeFormat != nil && intent != nil && !sleeping { startVolumeMonitoring() }
+        render()
+    }
+
+    private func startVolumeMonitoring() {
+        guard useSystemVolume, volumeInput != nil, volumeTimer == nil else { return }
+        systemVolumeFailed = false
+        lastOutputLevel = readOutputLevel()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.sampleVolume() }
+        timer.tolerance = 0.025
+        RunLoop.main.add(timer, forMode: .common)
+        volumeTimer = timer
+    }
+
+    private func stopVolumeMonitoring() {
+        volumeTimer?.invalidate()
+        volumeTimer = nil
+        lastOutputLevel = nil
+    }
+
+    private func sampleVolume() {
+        guard let input = volumeInput, let level = readOutputLevel() else {
+            lastOutputLevel = nil
+            return
+        }
+        let change = level.change(from: lastOutputLevel)
+        lastOutputLevel = level
+        guard let change else { return }
+        var command: [String: Any] = ["delta": change.delta]
+        if let mute = change.mute { command["mute"] = mute }
+        guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
+        data.append(10)
+        // The small non-blocking write is atomic. Discard controls if the
+        // engine exits or is too busy to receive them.
+        _ = data.withUnsafeBytes { write(input.fileDescriptor, $0.baseAddress, $0.count) }
+    }
+
     @objc private func selectFormat(_ sender: NSMenuItem) {
         guard intent == nil, engine == nil, let room = selected,
               let value = sender.representedObject as? String, let format = AudioFormat(rawValue: value)
@@ -342,7 +395,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             arguments += ["--trim-ms", String(trim)]
         }
         do {
-            let (process, output) = try Helpers.process("bridge", arguments)
+            let input = Pipe()
+            let writer = input.fileHandleForWriting
+            let descriptor = writer.fileDescriptor
+            let configured = fcntl(descriptor, F_SETNOSIGPIPE, 1) != -1 &&
+                fcntl(descriptor, F_SETFL, O_NONBLOCK) != -1
+            if configured { arguments.insert("--system-volume-input", at: 1) }
+            let (process, output) = try Helpers.process("bridge", arguments, input: configured ? input : nil)
+            volumeInput = configured ? writer : nil
             engine = process
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 var pending = Data()
@@ -376,6 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "live_ready", "adaptive_trim":
             if kind == "live_ready" {
                 activeFormat = (json["format"] as? String).flatMap(AudioFormat.init(rawValue:)) ?? requestedFormat
+                startVolumeMonitoring()
             }
             let adaptiveRecovery = bufferProfile.usesAdaptiveRecovery && profile == .adaptive
             status = "Connected"
@@ -403,8 +464,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         case "reconnecting", "stream_disconnected":
+            activeFormat = nil
+            stopVolumeMonitoring()
             saveTrim?.cancel()
             status = "Waiting for speaker…"
+        case "system_volume":
+            systemVolumeFailed = false
+            if !volumeBusy, let newVolume = json["volume"] as? Int { volume = newVolume }
+            // Rebuilding an open menu during a user's adjustment disrupts tracking.
+            return
+        case "system_volume_unavailable":
+            systemVolumeFailed = true
+            return
         case "error":
             engineError = json["message"] as? String
         case "external_source_changed": engineError = "Another source is playing"
@@ -417,6 +488,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func ended(_ process: Process) {
         guard engine === process else { return }
         engine = nil
+        activeFormat = nil
+        stopVolumeMonitoring()
+        try? volumeInput?.close()
+        volumeInput = nil
         saveTrim?.cancel()
         if needsQuit { NSApp.reply(toApplicationShouldTerminate: true); return }
         guard intent != nil else { finish("Disconnected"); return }
@@ -443,6 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finish(_ message: String) {
+        stopVolumeMonitoring()
         retry?.cancel()
         retry = nil
         intent = nil
@@ -459,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func willSleep() {
         sleeping = true
+        stopVolumeMonitoring()
         guard intent != nil else { return }
         retry?.cancel()
         retry = nil
@@ -481,6 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         needsQuit = true
+        stopVolumeMonitoring()
         retry?.cancel()
         saveTrim?.cancel()
         intent = nil

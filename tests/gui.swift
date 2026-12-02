@@ -32,6 +32,17 @@ func runGuiChecks(on delegate: AppDelegate) {
         return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
     }
 
+    var nativeLevel: OutputLevel? = OutputLevel(device: 100, percent: 63, muted: false)
+    delegate.readOutputLevel = { nativeLevel }
+    struct VolumeCommand: Decodable, Equatable { let delta: Int; let mute: Bool? }
+    func volumeCommands() -> [VolumeCommand] {
+        let data = (try? Data(contentsOf: directory.appendingPathComponent("system-volume"))) ?? Data()
+        return data.split(separator: 10).compactMap { try? JSONDecoder().decode(VolumeCommand.self, from: Data($0)) }
+    }
+    func waitForVolumeSample() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    }
+
     let minimum = "Minimum delay (experimental)"
     let standard = "Standard (16-bit WAV)"
     let higher = "Higher resolution (24-bit WAV, experimental)"
@@ -69,6 +80,26 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate("Connect", in: root)
     expect("Connected") { root.items.first?.title == "Connected" }
     expect("Per-room trim hint") { defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 225 }
+    waitForVolumeSample()
+    precondition(volumeCommands().isEmpty, "A new connection preserves room gain")
+    nativeLevel = OutputLevel(device: 100, percent: 58, muted: false)
+    expect("Native volume decrease reaches the private engine input") {
+        volumeCommands() == [VolumeCommand(delta: -5, mute: nil)]
+    }
+    nativeLevel = OutputLevel(device: 100, percent: 58, muted: true)
+    expect("Native mute reaches the private engine input") {
+        volumeCommands().last == VolumeCommand(delta: 0, mute: true)
+    }
+    nativeLevel = OutputLevel(device: 200, percent: 20, muted: false)
+    waitForVolumeSample()
+    precondition(volumeCommands().count == 2, "Switching Mac output does not jump room volume")
+    activate("Use Mac volume controls", in: root)
+    nativeLevel = OutputLevel(device: 200, percent: 40, muted: true)
+    waitForVolumeSample()
+    precondition(volumeCommands().count == 2, "Opting out stops native volume controls")
+    activate("Use Mac volume controls", in: root)
+    waitForVolumeSample()
+    precondition(volumeCommands().count == 2, "Opting in establishes a baseline without writing")
     notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
     mode("takeover")
     notifications.post(name: NSWorkspace.didWakeNotification, object: nil)

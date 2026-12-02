@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 import random
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -662,6 +663,64 @@ def supervise(args, target, cap, stream, url, previous, stop):
         attempt = time.monotonic()
 
 
+def volume_commands(data):
+    """Combine pending Mac slider/key changes without replaying intermediate values."""
+    delta = 0
+    mute = None
+    for line in data.splitlines():
+        try:
+            command = json.loads(line)
+        except (UnicodeError, ValueError):
+            continue
+        if not isinstance(command, dict):
+            continue
+        adjustment, muted = command.get("delta"), command.get("mute")
+        if type(adjustment) is not int or not -100 <= adjustment <= 100:
+            continue
+        if muted is not None and type(muted) is not bool:
+            continue
+        delta += adjustment
+        if muted is not None:
+            mute = muted
+    return max(-100, min(100, delta)), mute
+
+
+def handle_volume_input(descriptor, target, stream, url, stop):
+    """Read the app's private pipe off the audio and topology-check threads."""
+    pending = b""
+    while not stop.is_set():
+        try:
+            readable, _, _ = select.select([descriptor], [], [], .2)
+            if not readable:
+                continue
+            data = os.read(descriptor, 4096)
+        except OSError:
+            return
+        if not data:
+            return
+        complete, sep, pending = (pending + data).rpartition(b"\n")
+        if len(pending) > 1024:
+            return
+        if not sep or not stream.live or stop.is_set():
+            continue
+        delta, mute = volume_commands(complete)
+        if not delta and mute is None:
+            continue
+        generation = stream.generation
+
+        def still_live():
+            return (stream.live and stream.generation == generation
+                    and stream.lease.valid() and not stop.is_set())
+
+        try:
+            result = target.adjust_playback_volume(url, still_live, delta, mute)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            emit("system_volume_unavailable")
+        else:
+            if result:
+                emit("system_volume", **result)
+
+
 def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
     if profile == "immediate":
         if recovering:
@@ -708,6 +767,9 @@ def run(args, target, stop):
         stack.callback(server.shutdown)
         url = f"http://{target.local_ip}:{server.server_port}{stream.route}"
         clear_on_exit = True
+        if getattr(args, "system_volume_input", False):
+            threading.Thread(target=handle_volume_input, args=(sys.stdin.fileno(), target, stream, url, stop),
+                             daemon=True).start()
         try:
             supervise(args, target, cap, stream, url, previous, stop)
         except SourceChanged:
@@ -763,6 +825,7 @@ def main():
     parser.add_argument("--test-pid", type=int)
     parser.add_argument("--monitor-local", action="store_true")
     parser.add_argument("--recover", action="store_true")
+    parser.add_argument("--system-volume-input", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--seconds", type=int, default=0)
     args = parser.parse_args()
     stop = threading.Event()

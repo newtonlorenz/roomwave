@@ -178,19 +178,48 @@ class Target:
         return soap(self.ip, "AVTransport", "/MediaRenderer/AVTransport/Control",
                     action, InstanceID=0, **kwargs)
 
+    def _rendering(self, action, **kwargs):
+        return soap(self.ip, "RenderingControl", "/MediaRenderer/RenderingControl/Control",
+                    action, InstanceID=0, Channel="Master", **kwargs)
+
+    @staticmethod
+    def _volume_result(value):
+        if not value.isdigit() or not 0 <= int(value) <= 100:
+            raise UnsafeRoom("Invalid volume reported by the speaker.")
+        return int(value)
+
     def volume(self, value=None):
-        def control(action, **kwargs):
-            self.verify()
-            return soap(self.ip, "RenderingControl", "/MediaRenderer/RenderingControl/Control",
-                        action, InstanceID=0, Channel="Master", **kwargs)
         if value is not None:
             if not isinstance(value, int) or not 0 <= value <= 100:
                 raise ValueError("Volume must be from 0 to 100.")
-            control("SetVolume", DesiredVolume=value)
-        result = control("GetVolume").get("CurrentVolume", "")
-        if not result.isdigit() or not 0 <= int(result) <= 100:
-            raise UnsafeRoom("Invalid volume reported by the speaker.")
-        return int(result)
+            self.verify()
+            self._rendering("SetVolume", DesiredVolume=value)
+        self.verify()
+        return self._volume_result(self._rendering("GetVolume").get("CurrentVolume", ""))
+
+    def adjust_playback_volume(self, uri, still_live, delta, mute):
+        """Apply native volume changes to the room currently playing this session."""
+        result = {}
+        actions = []
+        if mute is True:
+            actions.append(("SetMute", {"DesiredMute": 1}))
+        if delta:
+            actions.append(("SetRelativeVolume", {"Adjustment": delta}))
+        if mute is False:
+            actions.append(("SetMute", {"DesiredMute": 0}))
+        for action, fields in actions:
+            if not still_live():
+                break
+            self.verify()
+            if (self.av("GetTransportInfo").get("CurrentTransportState") != "PLAYING"
+                    or self.av("GetMediaInfo").get("CurrentURI") != uri or not still_live()):
+                break
+            response = self._rendering(action, **fields)
+            if action == "SetRelativeVolume":
+                result["volume"] = self._volume_result(response.get("NewVolume", ""))
+            else:
+                result["muted"] = mute
+        return result
 
 
 def discover_addresses():

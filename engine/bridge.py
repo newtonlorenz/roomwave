@@ -561,9 +561,6 @@ def supervise(args, target, cap, stream, url, previous, stop):
     if profile == "immediate" and args.recover:
         profile = "adaptive"
     target.verify()
-    if args.recover and not can_recover(target, previous):
-        raise SourceChanged()
-    target.verify()
     if stop.is_set():
         return
     # Renderers may probe with HEAD/GET before SetAVTransportURI returns.
@@ -579,6 +576,10 @@ def supervise(args, target, cap, stream, url, previous, stop):
                                    "Recovery uses 16-bit WAV. " + str(exc)) from exc
             raise
 
+    if (args.recover or getattr(args, "auto_connect", False)) and not can_recover(target, previous):
+        raise SourceChanged()
+    if stop.is_set():
+        return
     start_action("SetAVTransportURI", CurrentURI=url, CurrentURIMetaData=didl)
     stream.claimed = True
     remember(STATE / "last-session.json", dict(room=args.room, uri=url))
@@ -743,7 +744,7 @@ def run(args, target, stop):
         previous = record["uri"] if record["room"] == args.room else None
     except (OSError, KeyError, ValueError, TypeError):
         previous = None
-    if args.recover and not can_recover(target, previous):
+    if (args.recover or getattr(args, "auto_connect", False)) and not can_recover(target, previous):
         raise SourceChanged()
     trim, cushion = initial_buffer(args.profile, args.trim_ms, args.recover, getattr(args, "format", "wav16"))
     immediate = args.profile == "immediate" and not args.recover
@@ -825,6 +826,7 @@ def main():
     parser.add_argument("--test-pid", type=int)
     parser.add_argument("--monitor-local", action="store_true")
     parser.add_argument("--recover", action="store_true")
+    parser.add_argument("--auto-connect", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--system-volume-input", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--seconds", type=int, default=0)
     args = parser.parse_args()

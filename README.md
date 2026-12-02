@@ -2,7 +2,7 @@
 
 **Use your Sonos speakers as wireless speakers for your Mac.**
 
-Play Spotify on your Mac, open a mix in your browser or put on a podcast. Pick your Sonos room from the Mac menu bar and the sound goes there, including to a bonded stereo pair. With Roomwave 0.5.0, your Mac’s volume and mute controls adjust the room. Disconnect to bring the sound back to your Mac.
+Play Spotify on your Mac, open a mix in your browser or put on a podcast. Pick your Sonos room from the Mac menu bar and the sound goes there, including to a bonded stereo pair. Your Mac’s volume and mute controls adjust the room. Disconnect to bring the sound back to your Mac.
 
 Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz stereo over your LAN. Choose standard 16-bit WAV or enable experimental 24-bit playback for a room. Roomwave trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
 
@@ -14,22 +14,24 @@ Roomwave is built for **clean stereo with less playback delay**. It sends uncomp
 
 [Download for Apple silicon](https://github.com/newtonlorenz/roomwave/releases/latest) · macOS 14.2 or newer · Open source under MIT
 
-[Try native Mac volume in the 0.5.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.5.0)
+[Get the 0.6.0 preview with automatic reconnect and Mac volume controls](https://github.com/newtonlorenz/roomwave/releases/tag/v0.6.0)
 
 ## Install
 
 1. Download the ZIP for your Mac’s architecture from [Releases](https://github.com/newtonlorenz/roomwave/releases). To check the download, put its companion checksum in the same folder and run `shasum -a 256 -c Roomwave-*.zip.sha256`.
 2. Unzip and move **Roomwave.app** to your personal Applications folder (`~/Applications`). Open it from Finder. The release includes the audio helper and Python runtime. It requires macOS 14.2 or later.
 3. Choose the speaker icon in the menu bar, select a room and click **Connect**. Connecting replaces the room’s current source. macOS may request Local Network and System Audio Recording access. If capture is denied, review Privacy & Security in System Settings, quit Roomwave and open it again.
-4. In 0.5.0, adjust volume with the Mac’s usual controls. The menu’s **Volume** slider sets the room’s absolute level. **Disconnect** releases the capture tap and restores local output.
+4. In 0.5.0 and later, adjust volume with the Mac’s usual controls. The menu’s **Volume** slider sets the room’s absolute level. **Disconnect** releases the capture tap and restores local output.
 
 ## Mac volume and background operation
 
 In Spotify’s device picker, choose your Mac as the playback device. Leave your usual local output selected in macOS Sound and choose the Sonos room in Roomwave. If Spotify Connect is playing directly on a Sonos speaker, use Spotify or Sonos to adjust that session.
 
-In 0.5.0, once connected, a change in the Mac’s output volume raises or lowers the selected room’s level by the same number of percentage points. The adjustment happens on the speaker and leaves the streamed PCM samples untouched. The levels can start at different positions. Connecting and switching Mac audio devices preserve the room’s current level. The mute key follows the Mac output’s mute state when that device exposes a separate mute control. On HDMI and other outputs without a system volume control, use Roomwave’s slider. It also lets you set the room’s level when the Mac slider reaches an end. Turn off **Use Mac volume controls** in the Roomwave menu to unlink them.
+Once connected, a change in the Mac’s output volume raises or lowers the selected room’s level by the same number of percentage points. The adjustment happens on the speaker and leaves the streamed PCM samples untouched. The levels can start at different positions. Connecting and switching Mac audio devices preserve the room’s current level. The mute key follows the Mac output’s mute state when that device exposes a separate mute control. On HDMI and other outputs without a system volume control, use Roomwave’s slider. It also lets you set the room’s level when the Mac slider reaches an end. Turn off **Use Mac volume controls** in the Roomwave menu to unlink them.
 
-**Open at login** opens Roomwave in your macOS session. Choose **Connect** when you want to send audio to the saved room. The icon gives you status, room, connect/disconnect and advanced settings. Ordinary volume changes use the system controls. Audio capture and streaming run only while connected, under the signed-in user.
+**Open at login** opens Roomwave in your macOS session. In 0.6.0, also turn on **Connect to saved room on launch** to connect to the selected room each time Roomwave starts. Roomwave connects when the room is idle or is still on its previous Roomwave stream. If the network or speaker is temporarily unavailable, it tries again after 2, 5, 12 and 30 seconds. A room with another source or a paused stream is left alone. Selecting a different room clears the automatic connection preference.
+
+Use the menu bar for room selection, status, disconnect and audio settings. Mac volume and mute work after connection. Audio capture and streaming run only while connected, under the signed-in user.
 
 Roomwave is built for background listening. Current wake and connection recovery is bounded. An individual 48 kHz stereo WAV24 stream has a roughly 4 hour 8 minute RIFF length limit, and 16-bit streams reach theirs after roughly 6 hours 13 minutes. The bridge can reconnect when playback ends, with an audible gap and possible fallback to 16-bit. Continuous multi-hour playback, physical wake and unattended recovery are still unverified.
 

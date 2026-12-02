@@ -75,6 +75,39 @@ private enum Helpers {
     }
 }
 
+private enum LoginReconnect {
+    static let roomKey = "connectOnLaunchRoom"
+
+    static func enable(for room: String, in defaults: UserDefaults) throws -> SMAppService.Status {
+        let service = SMAppService.mainApp
+        if service.status != .enabled && service.status != .requiresApproval {
+            try service.register()
+        }
+        let status = service.status
+        guard status == .enabled || status == .requiresApproval else {
+            throw CocoaError(.featureUnsupported)
+        }
+        defaults.set(room, forKey: roomKey)
+        return status
+    }
+
+    static func configureFromCommandLine() -> Int32 {
+        let defaults = UserDefaults.standard
+        guard let room = defaults.string(forKey: "room"), !room.isEmpty else {
+            print("Select a room in Roomwave first.")
+            return 1
+        }
+        do {
+            let status = try enable(for: room, in: defaults)
+            print(status == .enabled ? "Login reconnect enabled." : "Approve Roomwave in System Settings → Login Items.")
+            return status == .enabled ? 0 : 2
+        } catch {
+            print("Couldn’t enable Roomwave at login. " + error.localizedDescription)
+            return 1
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     let menu = NSMenu()
@@ -110,15 +143,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var intent: String?
     private var retry: DispatchWorkItem?
     private var attempts = 0
+    private var connectingOnLaunch = false
     private var sleeping = false
     private var interruptedForSleep = false
     private var needsQuit = false
     private var engineError: String?
     private var saveTrim: DispatchWorkItem?
     private let delays = [2, 5, 12]
+    private let launchDelays = [2, 5, 12, 30]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Login opens the controls. Capture always begins with a user action.
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: "Roomwave")
         item.button?.setAccessibilityLabel("Roomwave")
@@ -129,6 +163,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         render()
+        if let room = selected, room == defaults.string(forKey: LoginReconnect.roomKey) {
+            connectingOnLaunch = true
+            intent = room
+            launch(room, recovering: false)
+        }
         scan()
     }
 
@@ -227,6 +266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .requiresApproval: login.title = "Approve login item in System Settings…"
         default: break
         }
+        let launchConnect = row("Connect to saved room on launch", #selector(toggleLaunchConnect))
+        launchConnect.isEnabled = selected != nil
+        launchConnect.state = selected != nil && selected == defaults.string(forKey: LoginReconnect.roomKey) ? .on : .off
         menu.addItem(.separator())
         row("Quit Roomwave", #selector(quit)).keyEquivalent = "q"
     }
@@ -254,6 +296,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let room = rooms.first(where: { $0.id == id }) else { return }
         defaults.set(id, forKey: "room")
         defaults.set(room.name, forKey: "roomName")
+        if id != defaults.string(forKey: LoginReconnect.roomKey) {
+            defaults.removeObject(forKey: LoginReconnect.roomKey)
+        }
         volumeVersion += 1
         volumeBusy = false
         volume = nil
@@ -367,6 +412,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         render()
     }
 
+    @objc private func toggleLaunchConnect() {
+        guard let room = selected else { return }
+        if room == defaults.string(forKey: LoginReconnect.roomKey) {
+            defaults.removeObject(forKey: LoginReconnect.roomKey)
+            if connectingOnLaunch { disconnect() }
+        } else {
+            defaults.set(room, forKey: LoginReconnect.roomKey)
+        }
+        render()
+    }
+
     @objc private func connect() {
         guard engine == nil, intent == nil, !sleeping, let room = selected else { return }
         intent = room
@@ -379,7 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         retry = nil
         engineError = nil
         activeFormat = nil
-        status = recovering ? "Reconnecting…" : "Connecting…"
+        status = (recovering || connectingOnLaunch) ? "Reconnecting…" : "Connecting…"
         render()
         guard let tap = Bundle.main.resourceURL?.appendingPathComponent("audiotee") else {
             finish("Capture helper missing"); return
@@ -391,6 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let requestedFormat: AudioFormat = recovering ? .standard : preferred
         if requestedFormat == .higherResolution { arguments += ["--format", requestedFormat.rawValue] }
         if recovering { arguments.append("--recover") }
+        if connectingOnLaunch { arguments.append("--auto-connect") }
         if profile == .adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
             arguments += ["--trim-ms", String(trim)]
         }
@@ -435,6 +492,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch kind {
         case "live_ready", "adaptive_trim":
             if kind == "live_ready" {
+                if connectingOnLaunch {
+                    connectingOnLaunch = false
+                    attempts = 0
+                }
                 activeFormat = (json["format"] as? String).flatMap(AudioFormat.init(rawValue:)) ?? requestedFormat
                 startVolumeMonitoring()
             }
@@ -507,10 +568,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func scheduleRetry() {
         guard let room = intent, !sleeping, retry == nil, !needsQuit else { return }
-        guard attempts < delays.count else { finish(engineError ?? "Room unavailable · reconnect manually"); return }
-        let delay = delays[attempts]
+        let retryDelays = connectingOnLaunch ? launchDelays : delays
+        guard attempts < retryDelays.count else { finish(engineError ?? "Room unavailable · reconnect manually"); return }
+        let delay = retryDelays[attempts]
         attempts += 1
-        status = "Retry \(attempts) of \(delays.count) in \(delay)s"
+        status = "Retry \(attempts) of \(retryDelays.count) in \(delay)s"
         let task = DispatchWorkItem { [weak self] in self?.launch(room, recovering: true) }
         retry = task
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: task)
@@ -522,6 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         retry?.cancel()
         retry = nil
         intent = nil
+        connectingOnLaunch = false
         interruptedForSleep = false
         status = String(message.prefix(120))
         render()
@@ -567,6 +630,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateLater
     }
 }
+
+#if !ROOMWAVE_GUI_TEST
+if CommandLine.arguments.dropFirst().elementsEqual(["--enable-login-reconnect"]) {
+    exit(LoginReconnect.configureFromCommandLine())
+}
+#endif
 
 let app = NSApplication.shared
 private let delegate = AppDelegate()

@@ -64,6 +64,30 @@ class AudioTests(unittest.TestCase):
                                  {"CurrentURI": "radio"}, {"CurrentTransportState": "PLAYING"}]
         self.assertFalse(bridge.can_recover(target, "previous"))
 
+    def test_login_connection_leaves_an_existing_source_alone_before_capture(self):
+        target = mock.Mock()
+        target.av.side_effect = [{"CurrentURI": "radio"}, {"CurrentTransportState": "PLAYING"}]
+        args = SimpleNamespace(room="example", recover=False, auto_connect=True)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(bridge, "STATE", Path(folder)), \
+                mock.patch.object(bridge, "Capture") as capture:
+            with self.assertRaises(bridge.SourceChanged):
+                bridge.run(args, target, threading.Event())
+            capture.assert_not_called()
+        self.assertEqual([call.args[0] for call in target.av.call_args_list],
+                         ["GetMediaInfo", "GetTransportInfo"])
+
+    def test_login_connection_rechecks_ownership_after_capture_opens(self):
+        target = mock.Mock()
+        target.av.side_effect = [{"CurrentURI": ""}, {"CurrentTransportState": "STOPPED"},
+                                 {"CurrentURI": "radio"}, {"CurrentTransportState": "PLAYING"}]
+        args = SimpleNamespace(room="example", recover=False, auto_connect=True, profile="adaptive")
+        stream = mock.Mock()
+        stream.wave.bits = 16
+        with self.assertRaises(bridge.SourceChanged):
+            bridge.supervise(args, target, mock.Mock(), stream, "candidate", None, threading.Event())
+        self.assertEqual([call.args[0] for call in target.av.call_args_list],
+                         ["GetMediaInfo", "GetTransportInfo", "GetMediaInfo", "GetTransportInfo"])
+
     def test_transient_live_failure_reconciles_pause_stop_and_source_before_cleanup(self):
         class Target:
             ip = local_ip = "127.0.0.1"

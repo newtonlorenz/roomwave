@@ -176,5 +176,46 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(defaults.stringArray(forKey: "minimumDelayRooms") == ["other-room"])
     precondition(defaults.dictionary(forKey: "formatByRoom")?["other-room"] as? String == "wav24")
     precondition(defaults.dictionary(forKey: "formatByRoom")?["test-room"] as? String == "wav16")
-    print("GUI checks passed: room, volume, profiles, per-room format, manual connect, recovery format, ownership and retry budget.")
+    let launchOption = "Connect to saved room on launch"
+    precondition(root.item(withTitle: launchOption)?.state == .off)
+    activate(launchOption, in: root)
+    precondition(root.item(withTitle: launchOption)?.state == .on)
+    let launch = Notification(name: NSApplication.didFinishLaunchingNotification)
+
+    mode("takeover")
+    var startCount = arguments().count
+    let occupied = AppDelegate()
+    occupied.applicationDidFinishLaunching(launch)
+    expect("Automatic start respects an occupied room") {
+        occupied.menu.items.first?.title == "Another source is playing"
+    }
+    precondition(arguments().count == startCount + 1)
+    precondition(arguments().last?.contains("--auto-connect") == true)
+    precondition(arguments().last?.contains("--recover") == false)
+
+    mode("transient")
+    startCount = arguments().count
+    let offline = AppDelegate()
+    offline.applicationDidFinishLaunching(launch)
+    expect("Automatic start allows more time for network availability") {
+        offline.menu.items.first?.title == "Retry 1 of 4 in 2s"
+    }
+    activate(launchOption, in: offline.menu)
+    waitForVolumeSample()
+    precondition(offline.menu.items.first?.title == "Disconnected")
+    precondition(offline.menu.item(withTitle: launchOption)?.state == .off)
+    precondition(arguments().count == startCount + 1)
+
+    activate(launchOption, in: root)
+    mode("live")
+    let available = AppDelegate()
+    available.readOutputLevel = { nativeLevel }
+    available.applicationDidFinishLaunching(launch)
+    expect("Saved room plays on app launch") { available.menu.items.first?.title == "Connected" }
+    precondition(arguments().last?.contains("--auto-connect") == true)
+    precondition(arguments().last?.contains("test-room") == true)
+    activate("Disconnect", in: available.menu)
+    expect("Disconnect stops the automatic session") { available.menu.items.first?.title == "Disconnected" }
+    precondition(available.menu.item(withTitle: launchOption)?.state == .on)
+    print("GUI checks passed: room, volume, profiles, per-room format, manual connect, recovery format, ownership, retry budget and guarded login reconnect.")
 }

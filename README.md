@@ -2,7 +2,7 @@
 
 **Use your Sonos speakers as wireless speakers for your Mac.**
 
-Play a track in your music app, open a mix in your browser or put on a podcast. Pick your Sonos room from the Mac menu bar and the sound goes there, including to a bonded stereo pair. Use your Mac’s volume keys, mute key or Control Centre to adjust the room. Disconnect to bring the sound back to your Mac.
+Play Spotify on your Mac, open a mix in your browser or put on a podcast. Pick your Sonos room from the Mac menu bar and the sound goes there, including to a bonded stereo pair. With Roomwave 0.5.0, your Mac’s volume and mute controls adjust the room. Disconnect to bring the sound back to your Mac.
 
 Roomwave is built for **clean stereo with less playback delay**. It sends uncompressed 48 kHz stereo over your LAN. Choose standard 16-bit WAV or enable experimental 24-bit playback for a room. Roomwave trims the speaker’s startup buffer before the music begins. If playback becomes unstable, adaptive buffering gives the speaker more headroom.
 
@@ -25,7 +25,9 @@ Roomwave is built for **clean stereo with less playback delay**. It sends uncomp
 
 ## Mac volume and background operation
 
-In 0.5.0, once connected, a change in the Mac’s output volume raises or lowers the selected room’s level by the same number of percentage points. The adjustment happens on the speaker and leaves the streamed PCM samples untouched. The levels can start at different positions. For example, going from 63% to 58% on the Mac brings a room at 22% down to 17%. Connect and switch Mac audio devices without changing the existing room level. The mute key follows the Mac output’s mute state when that device exposes a separate mute control. On HDMI and other outputs without a system volume control, use Roomwave’s slider. It also lets you set the room’s level when the Mac slider reaches an end. Turn off **Use Mac volume controls** in the Roomwave menu to unlink them.
+In Spotify’s device picker, choose your Mac as the playback device. Leave your usual local output selected in macOS Sound and choose the Sonos room in Roomwave. If Spotify Connect is playing directly on a Sonos speaker, use Spotify or Sonos to adjust that session.
+
+In 0.5.0, once connected, a change in the Mac’s output volume raises or lowers the selected room’s level by the same number of percentage points. The adjustment happens on the speaker and leaves the streamed PCM samples untouched. The levels can start at different positions. Connecting and switching Mac audio devices preserve the room’s current level. The mute key follows the Mac output’s mute state when that device exposes a separate mute control. On HDMI and other outputs without a system volume control, use Roomwave’s slider. It also lets you set the room’s level when the Mac slider reaches an end. Turn off **Use Mac volume controls** in the Roomwave menu to unlink them.
 
 **Open at login** opens Roomwave in your macOS session. Choose **Connect** when you want to send audio to the saved room. The icon gives you status, room, connect/disconnect and advanced settings. Ordinary volume changes use the system controls. Audio capture and streaming run only while connected, under the signed-in user.
 
@@ -76,6 +78,8 @@ The build produces a native-architecture ZIP and SHA-256 file in `dist/`. The bu
 Turn off **Open at login** if enabled, choose **Quit Roomwave**, then move Roomwave.app to the Bin. To erase local preferences, run `defaults delete io.github.newtonlorenz.roomwave` after quitting. In Finder, use Go to Folder to open `~/Library/Application Support` and move the Roomwave folder to the Bin. The app installs no system driver or privileged helper.
 
 ## Verification
+
+With Spotify playing on a Mac Studio and Roomwave streaming to a Sonos One stereo pair in 16-bit WAV, a five-point reduction in macOS output volume reduced the room’s reported volume by five points. Mute and unmute both took effect on the pair, and the listener confirmed the controls worked during playback. [0.5.0 preview notes](https://github.com/newtonlorenz/roomwave/releases/tag/v0.5.0)
 
 The original 48 kHz prototype measured **241.6 ms median capture-to-microphone delay** on a Sonos One stereo pair, with five matched calibration pulses. The listener confirmed clean playback. This is a prototype measurement on one setup. The 0.2.0 engine was tested separately in the acoustic trials linked above.
 

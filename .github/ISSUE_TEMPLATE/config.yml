@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Roomwave user guide
+    url: https://github.com/newtonlorenz/roomwave/blob/main/docs/usage.md
+    about: Installation, volume controls, networking and buffering
+  - name: Private vulnerability report
+    url: https://github.com/newtonlorenz/roomwave/security/advisories/new
+    about: Report a security issue privately to the maintainers

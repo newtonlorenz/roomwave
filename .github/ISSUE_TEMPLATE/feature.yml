@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest an improvement to Roomwave.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: What would you like to be able to do?
+      description: Describe your setup, how you use Roomwave and how this would help.
+    validations:
+      required: true

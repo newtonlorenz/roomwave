@@ -1,0 +1,7 @@
+# Roomwave verification history
+
+With Spotify playing on a Mac Studio and Roomwave streaming to a Sonos One stereo pair in 16-bit WAV, a five-point reduction in macOS output volume reduced the room’s reported volume by five points. Mute and unmute both took effect on the pair, and the listener confirmed the controls worked during playback. [0.5.0 preview notes](https://github.com/newtonlorenz/roomwave/releases/tag/v0.5.0)
+
+The original 48 kHz prototype measured **241.6 ms median capture-to-microphone delay** on a Sonos One stereo pair, with five matched calibration pulses. The listener confirmed clean playback. This is a prototype measurement on one setup. The 0.2.0 engine was tested separately in the acoustic trials linked above.
+
+The 0.1.0 Mac Studio checks covered room discovery, read-only volume on the real stereo pair, byte-for-byte conversion against the lab across 960,000 samples, and the compiled menu controls. Automated tests exercised changing topology during an actual HTTP stream with a simulated speaker, wake notifications, source takeover and retry exhaustion. An installed Apple silicon release build streamed 525 live blocks from its bundled native capture helper to a local test receiver, with zero underruns and zero dropped blocks. The helper captured only a silent test player during this check. The real stereo pair continued playing its existing source. Physical sleep, speaker reboot, login at sign-in and Intel hardware remain untested.

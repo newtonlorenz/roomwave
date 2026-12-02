@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a Roomwave, discovery or playback issue.
+labels: [bug]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Explain what you expected and the steps that led to the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Playback setup
+      description: Include Roomwave version, macOS version, Mac architecture, Sonos model, configuration, audio format and buffering mode if known.
+      placeholder: Apple silicon, one bonded stereo pair, WAV24 Minimum delay
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Observations
+      description: Include timing or continuity measurements if available. Remove device IDs, private addresses and stream URLs before attaching anything.

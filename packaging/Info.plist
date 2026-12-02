@@ -5,10 +5,11 @@
 <key>CFBundleName</key><string>Roomwave</string>
 <key>CFBundleIdentifier</key><string>io.github.newtonlorenz.roomwave</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>0.6.0</string>
+<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.7.0</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>Stream your Mac’s audio to the Sonos room you select.</string>
+<key>NSMicrophoneUsageDescription</key><string>Estimate speaker delay when you choose Measure speaker delay. Roomwave compares music levels locally and discards the measurement audio.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Find Sonos rooms and stream audio to your selected room.</string>
 </dict></plist>

@@ -27,11 +27,15 @@ ONSETS = (9, 9.53, 10.74, 11.48, 12.96, 13.87, 14.51, 15.69)
 RATE = 48000
 
 
-def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both"):
+def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both", music=False):
     # Generate true 24-bit input for every candidate, including the WAV16 control.
     from programme_bed import add_pulse, make_bed
     frames = round((onsets[-1] + 4) * RATE)
-    data = make_bed(frames) if programme else bytearray(frames * 6)
+    if music:
+        from music_probe import make_music
+        data = make_music(frames)
+    else:
+        data = make_bed(frames) if programme else bytearray(frames * 6)
     tones = [(t, 4800) for t in onsets]
     if startup_probe:
         tones += [(2 + i * .32, 3840) for i in range(15)]
@@ -162,6 +166,8 @@ def single_run_evidence(result, *, wire_timing=False, pcm_requested=False, sourc
         checks["all_live_source_frames_compared"] = (source.get("live_frames", 0) > 0 and
                                                      source.get("live_frames") == source.get("compared_frames") and
                                                      source.get("unverified_wire_frames") == 0)
+    if "music_probe" in result:
+        checks["inter_marker_music"] = result["music_probe"].get("assessment") == "no_deep_dips_detected"
     if result.get("startup_probe"):
         checks["first_pip_matched"] = result.get("first_pip_after_connect_ms") is not None
     if result.get("responsive_av"):
@@ -211,10 +217,12 @@ def envelope_summary(markers, heard, pairs, records, expected):
 
 
 @contextlib.contextmanager
-def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes):
+def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes, music_windows=None):
     cmd = [executable, str(seconds)]
     if envelope_enabled:
         cmd.append("--envelope-audit")
+    if music_windows is not None:
+        cmd.append("--music-probe")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
     reader = None
     try:
@@ -237,6 +245,14 @@ def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes
                     heard.append(record["monotonic_ns"] / 1e6)
                 elif kind == "acoustic_pulse" and type(record.get("monotonic_ns")) is int:
                     pulses.append(record)
+                elif music_windows is not None and kind == "music_bands":
+                    points = record.get("points")
+                    if not isinstance(points, list):
+                        continue
+                    for point in points:
+                        if (isinstance(point, list) and len(point) == 4 and type(point[0]) is int and
+                                all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in point[1:])):
+                            music_windows.append((point[0] / 1e6, point[1:]))
                 elif envelope_enabled and kind == "acoustic_envelope":
                     envelopes.append(record)
         reader = threading.Thread(target=listen, daemon=True)
@@ -265,6 +281,10 @@ def measure(args):
     markers, heard, events, wire, pulses, envelopes = [], [], [], [], [], []
     envelope_enabled = getattr(args, "envelope_audit", False)
     marker_channel = getattr(args, "marker_channel", "both")
+    music = getattr(args, "music_probe", False)
+    music_windows = [] if music else None
+    if music:
+        from music_probe import assess, contains_pip
     writes = {}
     pcm_audit = (PCMAudit(standard_sender=not (args.microframes or args.product_profile == "immediate"))
                  if args.wire_timing and args.format == "wav24" and hasattr(bridge, "wave_format") else None)
@@ -275,8 +295,8 @@ def measure(args):
         if markers and now - markers[-1] < 250:
             return
         samples = capture_marker_samples(raw, marker_channel)
-        if max(samples) > .003:
-            # The generated bed stays below this threshold on both channels.
+        present = contains_pip(samples) if music else max(samples) > .003
+        if present:
             markers.append(now)
             source_has_low_bits |= any(round(x * 8388608) % 256 for x in samples)
     def event(kind, **fields):
@@ -287,13 +307,13 @@ def measure(args):
         events.append(dict(event=kind, **fields))
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
         path = Path(folder) / "signal.wav"
-        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel)
+        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel, music)
         source_audit = None
         if getattr(args, "source_pcm", False):
             from source_pcm import SourcePCM
             source_audit = SourcePCM(path, onsets, marker_channel, pcm_audit)
             stack.callback(source_audit.close)
-        stack.enter_context(meter_events(args.meter, trial_seconds + 8, envelope_enabled, heard, pulses, envelopes))
+        stack.enter_context(meter_events(args.meter, trial_seconds + 8, envelope_enabled, heard, pulses, envelopes, music_windows))
         player_start = time.monotonic()
         player = subprocess.Popen(["/usr/bin/afplay", str(path)])
         stack.callback(close_child, player)
@@ -376,7 +396,18 @@ def measure(args):
                     return super().pace(writer, own)
                 def accepted(block, now):
                     writes.setdefault(own, []).append(now)
-                    if (not wire or now - wire[-1] >= 250) and wire_tone(block, args.format, marker_channel):
+                    if wire and now - wire[-1] < 250:
+                        return
+                    if music:
+                        width = 3 if args.format == "wav24" else 2
+                        channel = int(marker_channel == "right")
+                        scale = 1 << (8 * width - 1)
+                        samples = [int.from_bytes(block[i:i+width], "little", signed=True) / scale
+                                   for i in range(channel * width, len(block), 2 * width)]
+                        present = contains_pip(samples)
+                    else:
+                        present = wire_tone(block, args.format, marker_channel)
+                    if present:
                         wire.append(now)
                 return super().pace(TimedPayloadWriter(self, own, writer, source_audit or pcm_audit, accepted), own)
         if args.wire_timing:
@@ -432,6 +463,11 @@ def measure(args):
     checks = [pulse["assessment"] for pulse in details]
     diagnostic = ({"envelope_audit": envelope_summary(markers, heard, pairs, envelopes, len(onsets))}
                   if envelope_enabled else {})
+    if music:
+        # Relate source-score times to microphone host time only when all
+        # independent markers agree in order and there are no extra detections.
+        aligned = [heard[j] for _, j in pairs] if len(markers) == len(heard) == len(onsets) else []
+        diagnostic["music_probe"] = assess(music_windows, onsets, aligned)
     stats = next((e for e in events if e["event"] == "capture_stats"), {})
     gaps = sorted(b-a for times in writes.values() for a, b in zip(times, times[1:]))
     integrity = pcm_audit.report(stats) if pcm_audit is not None else {}
@@ -460,7 +496,9 @@ def measure(args):
                 trim_ms=ready[0]["trim_ms"] if ready else args.trim_ms,
                 cushion_ms=ready[0]["cushion_ms"] if ready else (args.frame_reserve_ms if args.microframes else args.cushion_ms),
                 expected=len(onsets), captured=len(markers), heard=len(heard),
-                delays_ms=delays, median_ms=round(statistics.median(delays), 1) if len(delays) >= 5 else None,
+                delays_ms=delays, matched_onsets=len(delays),
+                mean_ms=round(statistics.mean(delays), 1) if len(delays) >= 5 else None,
+                median_ms=round(statistics.median(delays), 1) if len(delays) >= 5 else None,
                 complete=complete, events=events, **diagnostic)
     result["single_run_evidence"] = single_run_evidence(
         result, wire_timing=args.wire_timing, pcm_requested=pcm_audit is not None,
@@ -496,7 +534,9 @@ if __name__ == "__main__":
                         help="Repeat the eight-pulse programme every nine seconds")
     parser.add_argument("--marker-channel", choices=("both", "left", "right"), default="both",
                         help="Mix calibration tones into the selected synthetic source channels")
-    parser.add_argument("--programme-bed", action="store_true", help="Add low-level stereo PCM24 between the tones")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--music-probe", action="store_true", help="Play a rhythmic stereo chord and check for deep acoustic dips between the timing tones")
+    source.add_argument("--programme-bed", action="store_true", help="Add low-level stereo PCM24 between the tones")
     parser.add_argument("--dejitter-ms", choices=(0, 5, 10), type=int, default=0,
                         help="Clock live writes from sample deadlines with the specified lead")
     parser.add_argument("--frame-reserve-ms", type=int, default=0, choices=(0, 10, 20),
@@ -506,6 +546,8 @@ if __name__ == "__main__":
     parser.add_argument("--startup-probe", action="store_true",
                         help="Play short lead-in pips to measure time from connection request to first audible pip")
     options = parser.parse_args()
+    if options.music_probe and options.format not in {"wav16", "wav24"}:
+        parser.error("--music-probe supports native WAV16 and WAV24")
     if options.responsive_av and sys.platform != "darwin":
         parser.error("--responsive-av requires macOS")
     if options.source_pcm and not (options.wire_timing and options.programme_bed and options.format == "wav24"

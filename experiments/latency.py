@@ -16,6 +16,7 @@ keepalive instead of captured PCM. Neither count includes expected startup trim.
 """
 
 import argparse
+import array
 from collections import defaultdict
 import contextlib
 import http.client
@@ -42,10 +43,11 @@ FLOAT_TAG = struct.Struct("<13f")
 TICK_NS = 10_000_000
 
 
-def synthetic_capture(scenario):
+def synthetic_capture(scenario, programme_path=None):
     print(json.dumps({"message_type": "metadata", "data": {"sample_rate": 48000,
           "channels_per_frame": 2, "encoding": "pcm_f32le"}}), file=sys.stderr, flush=True)
     padding = bytes(bridge.BLOCK * 2 - FLOAT_TAG.size)
+    programme = Path(programme_path).read_bytes() if programme_path else None
     start = time.monotonic_ns()
     sequence = 0
     while True:
@@ -55,14 +57,29 @@ def synthetic_capture(scenario):
         wait = (stamp + delay_ms * 1_000_000 - time.monotonic_ns()) / 1e9
         if wait > 0:
             time.sleep(wait)
-        payload = struct.pack("<IQ", sequence, stamp)
-        marker = FLOAT_TAG.pack(MAGIC / 32768, *(value / 32768 for value in payload))
-        sys.stdout.buffer.write(marker + padding)
+        if programme:
+            offset = sequence * bridge.CAPTURE_BYTES % len(programme)
+            data = programme[offset:offset + bridge.CAPTURE_BYTES]
+        else:
+            payload = struct.pack("<IQ", sequence, stamp)
+            marker = FLOAT_TAG.pack(MAGIC / 32768, *(value / 32768 for value in payload))
+            data = marker + padding
+        sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
         sequence += 1
 
 
-def trial(cushion, scenario, seconds):
+def music_programme():
+    from music_probe import make_music, SCORE, STEP_MS
+    from programme_bed import RATE, SILENT_FRAMES
+    frames = len(SCORE) * STEP_MS * RATE // 1000
+    packed = bytes(make_music(SILENT_FRAMES + frames)[SILENT_FRAMES * 6:])
+    samples = array.array("f", (int.from_bytes(packed[i:i+3], "little", signed=True) / (1 << 23)
+                                for i in range(0, len(packed), 3)))
+    return packed, samples.tobytes()
+
+
+def trial(cushion, scenario, seconds, *, short_buffer=False, audio_format="wav16", music=None):
     stop = threading.Event()
     outcome = {"received": 0, "placeholders": 0, "missing": 0, "out_of_order": 0, "lag": []}
     with contextlib.ExitStack() as stack:
@@ -70,6 +87,10 @@ def trial(cushion, scenario, seconds):
         # Exercise the actual Capture process/pipe reader, conversion and queue.
         shim = Path(directory) / "capture"
         argv = [sys.executable, str(Path(__file__).resolve()), "--synthetic-tap", scenario]
+        if music is not None:
+            path = Path(directory) / "programme.f32"
+            path.write_bytes(music[1])
+            argv.append(str(path))
         shim.write_text("#!/bin/sh\nexec " + " ".join(map(shlex.quote, argv)) + "\n")
         shim.chmod(0o700)
         pump_done = threading.Event()
@@ -88,7 +109,7 @@ def trial(cushion, scenario, seconds):
                 finally:
                     metadata_done.set()
 
-        cap = TrialCapture(SimpleNamespace(tap=shim, test_pid=None, monitor_local=True))
+        cap = TrialCapture(SimpleNamespace(tap=shim, test_pid=None, monitor_local=True, format=audio_format))
 
         def close_capture():
             cap.close()
@@ -103,6 +124,7 @@ def trial(cushion, scenario, seconds):
             raise RuntimeError("The synthetic capture helper produced no audio")
         local = "127.0.0.1"
         stream = bridge.Stream(cap, SimpleNamespace(ip=local), stop, trim=350, cushion=cushion // 10)
+        stream.short_buffer = short_buffer
         server = bridge.RoomServer((local, 0), bridge.handler_for(stream))
         server.room_ip = local
         # server_close joins request handlers only in non-daemon mode. Wait for
@@ -125,19 +147,37 @@ def trial(cushion, scenario, seconds):
         conn.request("GET", stream.route)
         response = conn.getresponse()
         stack.callback(response.close)
-        if response.status != 200 or response.read(44) != bridge.HEADER:
+        if response.status != 200 or response.read(44) != cap.wave.header:
             raise RuntimeError("WAV header verification failed")
         previous = None
+        frames = 0
+        if music is not None:
+            phrase = music[0]
+            block_size = len(cap.wave.silence)
+            offsets = list(range(0, len(phrase), block_size))
         for index in range(260 + seconds * 100):
-            block = response.read(bridge.BLOCK)
+            block = response.read(len(cap.wave.silence))
             arrived = time.monotonic_ns()
-            if len(block) != bridge.BLOCK:
+            if len(block) != len(cap.wave.silence):
                 raise RuntimeError("Unexpected end of WAV stream")
             if index < 260:
                 continue
-            magic, *payload = TAG.unpack_from(block)
+            if music is not None:
+                # Startup trims an unknown whole number of capture blocks.
+                # Follow every matching alignment from the first live block.
+                offsets = [offset for offset in offsets
+                           if phrase.startswith(block, (offset + frames * 6) % len(phrase))]
+                frames += bridge.FRAMES
+                continue
+            if cap.wave.bits == 24:
+                # The synthetic marker uses exact PCM16-grid values. The high
+                # two bytes of each signed 24-bit sample carry the same tag.
+                tag = b"".join(block[i+1:i+3] for i in range(0, 39, 3))
+            else:
+                tag = block
+            magic, *payload = TAG.unpack_from(tag)
             if magic != MAGIC:
-                if block not in bridge.NOISE:
+                if block not in cap.wave.noise:
                     raise RuntimeError("Unexpected PCM marker in the live WAV payload")
                 outcome["placeholders"] += 1
                 continue
@@ -151,6 +191,9 @@ def trial(cushion, scenario, seconds):
         stop.set()
         with cap.lock:
             outcome.update(dropped=cap.drops, underruns=cap.underruns)
+    if music is not None:
+        return dict(frames=frames, exact=bool(offsets) and frames == seconds * bridge.RATE,
+                    dropped=outcome["dropped"], underruns=outcome["underruns"])
     return outcome
 
 
@@ -171,10 +214,16 @@ def main():
     parser.add_argument("--seconds", type=int, default=4, help="live audio duration per trial (minimum 2)")
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
     parser.add_argument("--cushions", nargs="+", type=int, choices=[80, 60, 40, 20], default=[80, 40, 20])
+    parser.add_argument("--music-pcm", action="store_true", help="Compare continuous stereo music byte for byte instead of inserting timing markers. Requires WAV24.")
+    parser.add_argument("--short-buffer", action="store_true", help="Enable the experimental paced sender’s late-input handling")
+    parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if args.repeats < 1 or args.seconds < 2:
         parser.error("Use at least one repeat and two seconds of live audio")
+    if args.music_pcm and args.format != "wav24":
+        parser.error("--music-pcm requires --format wav24")
+    music = music_programme() if args.music_pcm else None
     results = defaultdict(list)
     by_trial = []
     rng = random.Random(48000)
@@ -183,17 +232,27 @@ def main():
         rng.shuffle(configs)
         for scenario, cushion in configs:
             with contextlib.redirect_stdout(sys.stderr):
-                result = trial(cushion, scenario, args.seconds)
+                result = trial(cushion, scenario, args.seconds, short_buffer=args.short_buffer,
+                               audio_format=args.format, music=music)
+            if music is not None:
+                row = dict(repeat=repeat, scenario=scenario, cushion_ms=cushion, **result)
+                by_trial.append(row)
+                continue
             results[scenario, cushion].append(result)
             row = dict(repeat=repeat, scenario=scenario, cushion_ms=cushion, **summary([result]))
             by_trial.append(row)
             print(f"Trial {repeat}, {scenario}, {cushion} ms: p95 {row['p95_ms']} ms, "
                   f"{row['underruns']} underruns", file=sys.stderr, flush=True)
 
+    if music is not None:
+        print(json.dumps(by_trial, indent=2))
+        if any(not row["exact"] or row["dropped"] or row["underruns"] for row in by_trial):
+            raise SystemExit(1)
+        return
     rows = [dict(scenario=s, cushion_ms=c, **summary(results[s, c]))
             for s in args.scenarios for c in args.cushions]
     if args.json:
-        print(json.dumps(dict(seconds=args.seconds, repeats=args.repeats, totals=rows, trials=by_trial), indent=2))
+        print(json.dumps(dict(seconds=args.seconds, repeats=args.repeats, format=args.format, short_buffer=args.short_buffer, totals=rows, trials=by_trial), indent=2))
     else:
         print("scenario   cushion     p50     p95     p99     max  received  missing  dropped  underruns  placeholders  out-of-order")
         for r in rows:
@@ -203,7 +262,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--synthetic-tap" and sys.argv[2] in SCENARIOS:
-        synthetic_capture(sys.argv[2])
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--synthetic-tap" and sys.argv[2] in SCENARIOS:
+        synthetic_capture(*sys.argv[2:])
     else:
         main()

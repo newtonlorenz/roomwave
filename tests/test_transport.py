@@ -27,10 +27,16 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(bridge.pcm16(samples.tobytes()), codes.tobytes())
 
     def test_fast_profile_reverts_to_standard_cushion_on_recovery(self):
-        self.assertEqual(bridge.initial_buffer("fast", 350, False), (400, 4))
+        self.assertEqual(bridge.initial_buffer("fast", 350, False), (350, 4))
         self.assertEqual(bridge.initial_buffer("fast", 350, True), (350, 8))
         self.assertEqual(bridge.initial_buffer("adaptive", 200, False), (200, 8))
         self.assertEqual(bridge.initial_buffer("stable", 350, False), (0, 12))
+
+    def test_shorter_profiles_respect_room_trim_at_either_depth(self):
+        for fmt in ("wav16", "wav24"):
+            for trim in (0, 175, 225, 350):
+                self.assertEqual(bridge.initial_buffer("fast", trim, False, fmt), (trim, 4))
+                self.assertEqual(bridge.initial_buffer("immediate", trim, False, fmt), (trim, 0))
 
     def test_wav_description(self):
         header = struct.unpack("<4sI4s4sIHHIIHH4sI", bridge.HEADER)
@@ -177,7 +183,7 @@ class AudioTests(unittest.TestCase):
                 if expected and issubclass(expected, bridge.SourceChanged):
                     self.assertFalse((Path(tmp) / "last-session.json").exists())
 
-    def test_clean_session_suggests_only_one_increment_for_next_time(self):
+    def test_clean_sender_does_not_increase_speaker_trim(self):
         target = mock.Mock()
         target.av.side_effect = lambda action, **_: {
             "GetMediaInfo": {"CurrentURI": "test"}, "GetTransportInfo": {"CurrentTransportState": "PLAYING"}
@@ -192,7 +198,7 @@ class AudioTests(unittest.TestCase):
                 mock.patch.object(bridge.time, "monotonic", side_effect=lambda: next(now)), \
                 mock.patch.object(bridge, "emit") as emit:
             bridge.supervise(args, target, cap, stream, "test", None, stop)
-        emit.assert_called_once_with("adaptive_trim", trim_ms=225)
+        emit.assert_not_called()
         self.assertEqual(stream.trim, 200)
 
     def test_fallback_is_bounded_and_preserves_owned_uri(self):
@@ -230,7 +236,7 @@ class AudioTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Recovery uses adaptive 16-bit WAV"):
                 bridge.supervise(args, target, cap, stream, "test", None, stop)
         self.assertEqual(sum(call.args[0] == "Play" for call in target.av.call_args_list), 1)
-        self.assertEqual(bridge.initial_buffer("immediate", 200, True, "wav24"), (350, 8))
+        self.assertEqual(bridge.initial_buffer("immediate", 200, True, "wav24"), (200, 8))
         stream.played = True
         stream.lease.renew()
         writer = mock.Mock()

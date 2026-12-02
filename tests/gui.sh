@@ -41,8 +41,12 @@ if mode == "live":
                 print(json.dumps(json.loads(line)), file=output)
 
     threading.Thread(target=record_volume, daemon=True).start()
-    print(json.dumps({"event": "live_ready", "trim_ms": 350}), flush=True)
-    print(json.dumps({"event": "adaptive_trim", "trim_ms": 225}), flush=True)
+    print(json.dumps({"event": "live_ready", "generation": 2, "trim_ms": 225}), flush=True)
+    print(json.dumps({"event": "sender_delay", "generation": 2, "mean_ms": 71.4, "samples": 90}), flush=True)
+    print(json.dumps({"event": "sender_delay", "generation": 1, "mean_ms": 999, "samples": 10}), flush=True)
+    while not (directory / "empty-window").exists():
+        time.sleep(.025)
+    print(json.dumps({"event": "sender_delay", "generation": 2, "mean_ms": None, "samples": 0}), flush=True)
     time.sleep(120)
 if mode == "takeover":
     print(json.dumps({"event": "external_source_changed"}), flush=True)

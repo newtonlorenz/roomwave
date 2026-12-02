@@ -13,7 +13,7 @@ In Spotify’s device picker, choose your Mac as the playback device. Leave your
 
 Once connected, a change in the Mac’s output volume raises or lowers the selected room’s level by the same number of percentage points. The adjustment happens on the speaker and leaves the streamed PCM samples untouched. The levels can start at different positions. Connecting and switching Mac audio devices preserve the room’s current level. The mute key follows the Mac output’s mute state when that device exposes a separate mute control. On HDMI and other outputs without a system volume control, use Roomwave’s slider. It also lets you set the room’s level when the Mac slider reaches an end. Turn off **Use Mac volume controls** in the Roomwave menu to unlink them.
 
-**Open at login** opens Roomwave in your macOS session. In 0.6.0, also turn on **Connect to saved room on launch** to connect to the selected room each time Roomwave starts. Roomwave connects when the room is idle or is still on its previous Roomwave stream. If the network or speaker is temporarily unavailable, it tries again after 2, 5, 12 and 30 seconds. A room with another source or a paused stream is left alone. Selecting a different room clears the automatic connection preference.
+**Open at login** opens Roomwave in your macOS session. Also turn on **Connect to saved room on launch** to connect to the selected room each time Roomwave starts. Roomwave connects when the room is idle or is still on its previous Roomwave stream. If the network or speaker is temporarily unavailable, it tries again after 2, 5, 12 and 30 seconds. A room with another source or a paused stream is left alone. Selecting a different room clears the automatic connection preference.
 
 Use the menu bar for room selection, status, disconnect and audio settings. Mac volume and mute work after connection. Audio capture and streaming run only while connected, under the signed-in user.
 
@@ -27,11 +27,24 @@ Set the default output device to 48,000 Hz stereo in Audio MIDI Setup. Roomwave 
 
 **Audio format → Higher resolution (24-bit WAV, experimental)** keeps eight additional sample bits on the wire when the source supplies them. The choice is saved for the selected room. Roomwave uses 16-bit WAV by default and for automatic recovery. The menu shows the format after connection. Playback has been confirmed acoustically on one Sonos One pair. Internal speaker processing precision and compatibility with other models remain unverified.
 
-**Minimum delay (experimental)** sends each 5 ms chunk as it arrives, with no added live queue and exact digital silence during pauses. While disconnected, select a room and choose **Buffering → Minimum delay (experimental)**. Pair it with **Audio format → Higher resolution** for the measured 24-bit setting. The choice is saved for that room. A failed minimum-delay session can recover using adaptive 16-bit playback.
+For music, start with **Adaptive**. On a new room it starts with 350 ms of startup trim and an 80 ms Mac buffer. After a disruption it can reconnect more conservatively. It remembers the trim actually used after 30 seconds on the same connection. **Conservative** keeps the speaker's full startup buffer and starts with a 120 ms Mac buffer.
 
-**Lower latency (experimental)** sends 10 ms blocks, starts with a 40 ms local cushion and uses a format-specific trim (400 ms for 16-bit, 350 ms for 24-bit). On instability it steps back to standard buffering. Automatic reconnection also uses adaptive buffering.
+The two experimental modes in 0.7.0 use the selected room's saved Adaptive trim when available. They used to override it with a fixed, more aggressive value. A room with no saved trim starts at 350 ms. Trim is how much startup audio Roomwave tries to drain from the speaker, in milliseconds.
 
-**Adaptive** starts with the lab’s 350 ms startup trim and 80 ms local cushion on a new room. Repeated underruns, overflows or transport stalls trigger a more conservative restart. After two clean minutes on a downgraded setting, Roomwave remembers a 25 ms increase in trim for the next connection, up to 350 ms. **Conservative** starts with zero trim and a 120 ms cushion. The trim setting describes how much startup buffering Roomwave tries to remove. It is not a measurement of listening delay.
+- **Lower latency (experimental)** halves the initial Mac buffer to 40 ms. If capture arrives late, the sender can wait up to 60 ms for the real samples and briefly catch up at up to twice normal speed. A longer starvation triggers bounded recovery.
+- **Minimum delay (experimental)** sends each 5 ms chunk as it arrives with no deliberate Mac buffer. This leaves less protection against jitter. Choose it only for a room where you have checked continuity with music.
+
+Select a mode while disconnected. If music breaks up, return to **Adaptive**. A speaker can have audible gaps while the Mac reports clean writes. The app no longer tightens speaker buffering solely because the Mac sender has gone two minutes without an error.
+
+## Read the latency while music plays
+
+Open Roomwave’s menu while connected. **Mac sender delay** shows the average over the last five seconds, from a complete block reaching the bridge to the Mac finishing its socket write. It includes local buffering and conversion. Warm-up, substituted filler and blocks from previous connections are excluded. The LAN and the speaker add further delay.
+
+For the delay you actually hear, play music on your Mac and choose **Measure speaker delay with microphone…**. Allow microphone access if macOS asks and use a microphone that can hear the selected room. Playback continues during the roughly nine-second check. The app matches changes in the music at capture against changes heard by the microphone. It reports the average of at least three consistent passages, rounded to the nearest 5 ms. The result includes the acoustic path to the microphone and stays in the menu until the stream changes or you measure again. Silence, repetitive music, a distant mic or other audio in the room can give an inconclusive result. Try a passage with clear changes in rhythm or dynamics.
+
+The microphone is used only for the requested check. Roomwave analyses short-lived level changes locally and discards the samples. No recording is saved or sent to a service.
+
+## Connection recovery
 
 A transient failure can trigger three new connection attempts after 2, 5 and 12 seconds. Wake recovery applies only to a previously requested session. Disconnect cancels pending recovery. A grouped room, identity change or competing source stops recovery. If retries run out, select Connect again when the room is available.
 
@@ -43,7 +56,7 @@ Roomwave discovers room coordinators, checks speaker identity and validates the 
 
 The stream listens on the selected LAN interface, accepts the selected coordinator’s address and requires a fresh random URL. The speaker fetches WAV over plain HTTP. If checks stop succeeding, the stream’s authorisation expires within 1.5 seconds. Audio already fetched by a speaker can still play, including during a group change. The local network and speaker must be trusted.
 
-Room selection and buffer preferences stay in macOS user preferences. The service uses a per-user lock and a short-lived session record to recognise its stream during recovery. The app has no cloud service, telemetry or audio recording. Manual disconnect stops the bridge’s stream. Previous music must be resumed in Sonos.
+Room selection and buffer preferences stay in macOS user preferences. The service uses a per-user lock and a short-lived session record to recognise its stream during recovery. The app has no cloud service or remote telemetry. Manual disconnect stops the bridge’s stream. Previous music must be resumed in Sonos.
 
 ## Uninstall
 

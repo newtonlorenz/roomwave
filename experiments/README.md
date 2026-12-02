@@ -64,3 +64,20 @@ python3 experiments/acoustic.py --room '<chosen room ID>' \
 The JSON field `complete` retains the historical onset and sender-health checks. `single_run_evidence.passed` additionally requires exactly the expected microphone detections, continuous measured pulse cores and every requested wire stage. For native PCM24, the transport check accepts exact converted capture or a verified idle keepalive under the standard sender policy. With `--source-pcm`, separate checks require exact generated-file bytes across the compared span and coverage of all live frames. Startup and socket-service probes must also return their requested evidence. Each check describes one synthetic run on the measured setup. The optional envelope estimate is reported separately.
 
 Use the same volume and microphone position for each run. Include a standard-profile run before and after the candidate. Compare counts, medians, individual delays, sender drops and underruns. A run with missing pulses, reconnection or no acoustic result cannot establish an improvement. The optional `--format flac24` requires a local libFLAC installation.
+
+## Check the music between timing tones
+
+Add `--music-probe` to an acoustic trial to play a synthetic 48 kHz stereo rhythm with independent dynamics in three registers. The programme starts at five seconds and plays through the timing pips. The pips measure capture-to-microphone delay. Between them the meter looks for brief losses that a pip-only run can miss. This option supports both native WAV formats and all product buffering profiles.
+
+With the current meter built as above and an idle room explicitly selected, this tests the actual Adaptive sender in 24-bit mode over sixteen pips.
+
+```sh
+python3 experiments/acoustic.py --room '<chosen room ID>' \
+  --tap ~/Applications/Roomwave.app/Contents/Resources/audiotee \
+  --meter build/roomwave-meter --product-profile adaptive --format wav24 \
+  --wire-timing --music-probe --pulse-sets 2
+```
+
+The JSON reports the arithmetic mean and median capture-to-microphone delay across matched pips when at least five match. Check `matched_onsets` against `expected`. A fast average can coexist with missing sound. The separate `music_probe` result includes the time actually assessed between pips and the longest deep dip. A pass requires the level pattern to track in all three measured bands and complete microphone coverage. A dip requires a drop of more than 12 dB in all three bands for two consecutive 5 ms windows. Room reflections and ambient sound can mask losses. A single microphone can also miss a fault affecting just one speaker. Use a repeat from a fresh connection and a music listening check before selecting a setting.
+
+The meter sends three narrow-band magnitudes per window to the local analysis process. The result contains summary counts, durations and a correlation score. It contains no microphone samples. Run `python3 -m unittest discover -s tests -p test_music_probe.py` to exercise the Swift meter entirely offline with clean delayed PCM, an injected 30 ms mute between pips, and missing microphone data.

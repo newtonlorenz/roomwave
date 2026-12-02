@@ -398,6 +398,53 @@ final class ToneMeter {
     }
 }
 
+// Optional synthetic music probe. Export only three narrow-band magnitudes
+// per 5 ms window. A gap between callbacks invalidates the partial window.
+final class MusicBandMeter {
+    private let rate: Double
+    private let width: Int
+    private let cosine: [[Double]]
+    private let sine: [[Double]]
+    private let emit: (UInt64, [Double]) -> Void
+    private var re = [Double](repeating: 0, count: 3)
+    private var im = [Double](repeating: 0, count: 3)
+    private var position = 0
+    private var centre: UInt64 = 0
+    private var expected: Double?
+
+    init(rate: Double, emit: @escaping (UInt64, [Double]) -> Void) {
+        self.rate = rate
+        self.emit = emit
+        let n = max(1, Int((rate * 0.005).rounded()))
+        width = n
+        let omega = [400.0, 800.0, 2400.0].map { 2 * Double.pi * $0 / rate }
+        cosine = omega.map { f in (0..<n).map { cos(f * Double($0)) } }
+        sine = omega.map { f in (0..<n).map { sin(f * Double($0)) } }
+    }
+
+    func process(_ ptr: UnsafePointer<Float>, frames: Int, base: UInt64) {
+        let nsPerFrame = 1e9 / rate
+        if let expected, abs(Double(base) - expected) > 2 * nsPerFrame { position = 0 }
+        expected = Double(base) + Double(frames) * nsPerFrame
+        for i in 0..<frames {
+            if position == 0 {
+                centre = base + UInt64((Double(i) + Double(width) / 2) * nsPerFrame)
+                for j in 0..<3 { re[j] = 0; im[j] = 0 }
+            }
+            let v = Double(ptr[i])
+            for j in 0..<3 {
+                re[j] += v * cosine[j][position]
+                im[j] += v * sine[j][position]
+            }
+            position += 1
+            if position == width {
+                emit(centre, (0..<3).map { 2 * hypot(re[$0], im[$0]) / Double(width) })
+                position = 0
+            }
+        }
+    }
+}
+
 #if METER_FIXTURES
 runMeterFixtures()
 #else
@@ -429,9 +476,28 @@ guard rate > 0 else { emit("microphone_unavailable"); exit(3) }
 let meter = ToneMeter(rate: rate, detected: { ts, rms, score in
     emit("{\"event\":\"acoustic_tone\",\"monotonic_ns\":\(ts),\"rms\":\(rms),\"score\":\(score)}")
 }, measured: { emit($0.json) }, audited: CommandLine.arguments.contains("--envelope-audit") ? { emit($0.json) } : nil)
+// Keep pipe writes off the microphone callback. If the reader stalls, drop
+// a feature batch. The Python coverage check will reject the resulting gap.
+let musicOutput = DispatchQueue(label: "roomwave.meter.bands")
+let outputSlots = DispatchSemaphore(value: 2)
+var musicBatch = [(UInt64, [Double])]()
+let musicMeter: MusicBandMeter? = CommandLine.arguments.contains("--music-probe") ? MusicBandMeter(rate: rate) { t, v in
+    musicBatch.append((t, v))
+    guard musicBatch.count == 20 else { return }
+    let batch = musicBatch
+    musicBatch.removeAll(keepingCapacity: true)
+    guard outputSlots.wait(timeout: .now()) == .success else { return }
+    musicOutput.async {
+        let points = batch.map { t, v in "[\(t),\(v[0]),\(v[1]),\(v[2])]" }
+        emit("{\"event\":\"music_bands\",\"points\":[\(points.joined(separator: ","))]}")
+        outputSlots.signal()
+    }
+} : nil
 input.installTap(onBus: 0, bufferSize: 1024, format: format) { b, t in
     guard t.isHostTimeValid, let ptr = b.floatChannelData?[0] else { return }
-    meter.process(ptr, frames: Int(b.frameLength), base: AudioConvertHostTimeToNanos(t.hostTime))
+    let base = AudioConvertHostTimeToNanos(t.hostTime)
+    meter.process(ptr, frames: Int(b.frameLength), base: base)
+    musicMeter?.process(ptr, frames: Int(b.frameLength), base: base)
 }
 do {
     try engine.start()

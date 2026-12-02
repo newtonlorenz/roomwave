@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.6.0"><img alt="Download the 0.6.0 preview for Apple silicon" src="https://img.shields.io/badge/Download-0.6.0%20preview-eb7863?style=for-the-badge"></a>
+  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0"><img alt="Download the 0.7.0 preview for Apple silicon" src="https://img.shields.io/badge/Download-0.7.0%20preview-eb7863?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -29,12 +29,12 @@
 
 ## Quick start
 
-1. Download the [Apple silicon preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.6.0), unzip it and move **Roomwave.app** to `~/Applications`. Open it and allow Local Network and System Audio Recording when macOS asks.
+1. Download the [Apple silicon preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0), unzip it and move **Roomwave.app** to `~/Applications`. Open it and allow Local Network and System Audio Recording when macOS asks.
 2. Open the **Roomwave** menu, select your Sonos room and choose **Connect**. A manual connection replaces the selected room’s current source.
 3. Play something on your Mac. In Spotify’s device picker, select the Mac. Use your Mac’s volume keys or Control Centre to adjust the room.
 
 > [!TIP]
-> Enable **Open at login** and **Connect to saved room on launch** in the 0.6.0 preview to reconnect automatically. Roomwave leaves a paused room or another source alone.
+> Enable **Open at login** and **Connect to saved room on launch** to reconnect automatically. Roomwave leaves a paused room or another source alone.
 
 For Intel builds, checksum verification and Gatekeeper details, see the [installation guide](docs/usage.md#install). The preview uses ad-hoc signing and requires macOS 14.2 or newer.
 
@@ -43,9 +43,10 @@ For Intel builds, checksum verification and Gatekeeper details, see the [install
 | Feature | What it does |
 |---|---|
 | **Mac volume and mute** | Use your keyboard or Control Centre. Roomwave adjusts the room’s own volume, preserving the streamed PCM samples. |
+| **Playback delay** | See average Mac sender delay live. During music, use the optional microphone check to estimate how long the sound takes to reach you. |
 | **Uncompressed stereo** | Stream at 48 kHz over your local network. Choose standard 16-bit WAV or opt into experimental 24-bit WAV. |
 | **A room you choose** | Use one verified Sonos room, including a bonded stereo pair. Roomwave checks the speaker identity and group before connecting. |
-| **Bounded recovery** | Reconnect after transient failures and wake. The 0.6.0 preview adds an explicit opt-in to connect when the app opens. |
+| **Bounded recovery** | Reconnect after transient failures and wake. Opt in to connect when the app opens. |
 
 ## Measured performance
 
@@ -64,7 +65,7 @@ flowchart LR
     Bridge -.->|"Room volume and mute"| Sonos
 ```
 
-Roomwave captures and streams audio locally while connected. It has no cloud service, telemetry or audio recording. Use it on a trusted IPv4 LAN. For supported topologies, audio formats, recovery limits and uninstall instructions, see the [user guide](docs/usage.md).
+Roomwave captures and streams audio locally while connected. Measurements stay on the Mac. The optional microphone check discards audio after extracting timing features. Use it on a trusted IPv4 LAN. For supported topologies, audio formats, recovery limits and uninstall instructions, see the [user guide](docs/usage.md).
 
 ## Build it yourself
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.7.0)
+
+- See the five-second average Mac sender delay or request a short, local microphone estimate of playback delay during music.
+- Faster modes honour the selected room’s Adaptive trim. Lower latency waits briefly for late capture callbacks to preserve the music samples.
+- Check continuous stereo playback between calibration tones with the optional music probe.
+
 ## [0.6.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.6.0)
 
 - Opt in to reconnect to a selected Sonos room when Roomwave opens, including at login.

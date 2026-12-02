@@ -138,6 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var readOutputLevel = OutputLevel.read
     private var useSystemVolume: Bool { defaults.object(forKey: "useSystemVolume") as? Bool ?? true }
 
+    private let playbackMeasurement = PlaybackMeasurement()
+    private var streamGeneration: Int?
+    private var senderDelayTitle = "Mac sender delay · Measuring…"
+    private weak var senderDelayItem: NSMenuItem?
     private var activeFormat: AudioFormat?
     private var engine: Process?
     private var intent: String?
@@ -148,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var interruptedForSleep = false
     private var needsQuit = false
     private var engineError: String?
+    var trimSaveDelay: TimeInterval = 30
     private var saveTrim: DispatchWorkItem?
     private let delays = [2, 5, 12]
     private let launchDelays = [2, 5, 12, 30]
@@ -189,6 +194,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         item.button?.toolTip = "Roomwave · " + status
         row(status)
+        if activeFormat != nil && intent != nil && !sleeping {
+            let delay = row(senderDelayTitle)
+            delay.toolTip = "Mean over the last five seconds from a complete audio block reaching Roomwave to its socket write finishing. Network and speaker buffering add delay."
+            senderDelayItem = delay
+            let speakerDelay = row(playbackMeasurement.title)
+            speakerDelay.toolTip = "Average delay from captured music to the sound reaching the Mac’s default microphone, including the speaker, room and microphone path."
+            let measure = row("Measure speaker delay with microphone…", #selector(measureSpeakerDelay))
+            measure.isEnabled = volumeInput != nil && streamGeneration != nil && !playbackMeasurement.isMeasuring
+            measure.toolTip = "Play music the default microphone can hear for about eight seconds. Roomwave compares sound levels locally."
+        }
         let active = intent != nil || engine != nil
         let name = rooms.first { $0.id == selected }?.name ?? defaults.string(forKey: "roomName")
         let chooser = row(name.map { "Room · " + $0 } ?? "Choose a room")
@@ -352,8 +367,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastOutputLevel = nil
     }
 
+    @objc private func measureSpeakerDelay() {
+        guard let generation = streamGeneration, activeFormat != nil, intent != nil,
+              !sleeping, volumeInput != nil else { return }
+        playbackMeasurement.start(requestReference: { [weak self] token in
+            self?.sendControl(["measure_music": token, "generation": generation]) ?? false
+        }, changed: { [weak self] in self?.render() })
+    }
+
+    private func resetMeasurements() {
+        streamGeneration = nil
+        senderDelayTitle = "Mac sender delay · Measuring…"
+        playbackMeasurement.cancel()
+    }
+
     private func sampleVolume() {
-        guard let input = volumeInput, let level = readOutputLevel() else {
+        guard let level = readOutputLevel() else {
             lastOutputLevel = nil
             return
         }
@@ -362,11 +391,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let change else { return }
         var command: [String: Any] = ["delta": change.delta]
         if let mute = change.mute { command["mute"] = mute }
-        guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
+        _ = sendControl(command)
+    }
+
+    private func sendControl(_ command: [String: Any]) -> Bool {
+        guard let input = volumeInput,
+              var data = try? JSONSerialization.data(withJSONObject: command) else { return false }
         data.append(10)
         // The small non-blocking write is atomic. Discard controls if the
         // engine exits or is too busy to receive them.
-        _ = data.withUnsafeBytes { write(input.fileDescriptor, $0.baseAddress, $0.count) }
+        return data.withUnsafeBytes { write(input.fileDescriptor, $0.baseAddress, $0.count) } == data.count
     }
 
     @objc private func selectFormat(_ sender: NSMenuItem) {
@@ -435,6 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         retry = nil
         engineError = nil
         activeFormat = nil
+        resetMeasurements()
         status = (recovering || connectingOnLaunch) ? "Reconnecting…" : "Connecting…"
         render()
         guard let tap = Bundle.main.resourceURL?.appendingPathComponent("audiotee") else {
@@ -448,7 +483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if requestedFormat == .higherResolution { arguments += ["--format", requestedFormat.rawValue] }
         if recovering { arguments.append("--recover") }
         if connectingOnLaunch { arguments.append("--auto-connect") }
-        if profile == .adaptive, let trim = (defaults.dictionary(forKey: "trimByRoom")?[room] as? NSNumber)?.intValue {
+        if profile != .stable, let trim = defaults.dictionary(forKey: "trimByRoom")?[room] as? Int,
+           (0...350).contains(trim), trim % 25 == 0 {
             arguments += ["--trim-ms", String(trim)]
         }
         do {
@@ -490,15 +526,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let kind = json["event"] as? String else { return }
         switch kind {
-        case "live_ready", "adaptive_trim":
-            if kind == "live_ready" {
-                if connectingOnLaunch {
-                    connectingOnLaunch = false
-                    attempts = 0
-                }
-                activeFormat = (json["format"] as? String).flatMap(AudioFormat.init(rawValue:)) ?? requestedFormat
-                startVolumeMonitoring()
+        case "live_ready":
+            if connectingOnLaunch {
+                connectingOnLaunch = false
+                attempts = 0
             }
+            resetMeasurements()
+            streamGeneration = json["generation"] as? Int
+            activeFormat = (json["format"] as? String).flatMap(AudioFormat.init(rawValue:)) ?? requestedFormat
+            startVolumeMonitoring()
             let adaptiveRecovery = bufferProfile.usesAdaptiveRecovery && profile == .adaptive
             status = "Connected"
             if activeFormat == .higherResolution {
@@ -517,15 +553,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.defaults.set(values, forKey: "trimByRoom")
                 }
                 saveTrim = save
-                if kind == "adaptive_trim" {
-                    // The engine emits this hint only after a stable observation window.
-                    save.perform()
-                } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: save)
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + trimSaveDelay, execute: save)
             }
+        case "sender_delay":
+            guard activeFormat != nil, let generation = json["generation"] as? Int,
+                  generation == streamGeneration else { return }
+            if let samples = json["samples"] as? Int, samples > 0,
+               let average = json["mean_ms"] as? Double, average.isFinite, average >= 0 {
+                senderDelayTitle = String(format: "Mac sender delay · %.1f ms avg", average)
+            } else {
+                senderDelayTitle = "Mac sender delay · Waiting for audio"
+            }
+            // Update in place so the user's slider and submenus stay interactive.
+            senderDelayItem?.title = senderDelayTitle
+            return
+        case "music_reference":
+            if activeFormat != nil { playbackMeasurement.receive(json) }
+            return
         case "reconnecting", "stream_disconnected":
             activeFormat = nil
+            resetMeasurements()
             stopVolumeMonitoring()
             saveTrim?.cancel()
             status = "Waiting for speaker…"
@@ -550,6 +597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard engine === process else { return }
         engine = nil
         activeFormat = nil
+        resetMeasurements()
         stopVolumeMonitoring()
         try? volumeInput?.close()
         volumeInput = nil
@@ -580,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finish(_ message: String) {
+        resetMeasurements()
         stopVolumeMonitoring()
         retry?.cancel()
         retry = nil
@@ -598,6 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func willSleep() {
         sleeping = true
+        resetMeasurements()
         stopVolumeMonitoring()
         guard intent != nil else { return }
         retry?.cancel()
@@ -621,6 +671,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         needsQuit = true
+        resetMeasurements()
         stopVolumeMonitoring()
         retry?.cancel()
         saveTrim?.cancel()

@@ -16,7 +16,7 @@ app="$stage/Roomwave.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res/engine" "$res/Notices"
 cp packaging/Info.plist "$app/Contents/"
-cp engine/{bridge,rooms}.py "$res/engine/"
+cp engine/{bridge,music_reference,rooms}.py "$res/engine/"
 cp LICENSE THIRD_PARTY.md "$res/Notices/"
 sed 's/Copyright (c) 2026 Roomwave contributors/Copyright (C) 2025 Nick Payne./' LICENSE > "$res/Notices/AudioTee.txt"
 

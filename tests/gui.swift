@@ -32,6 +32,7 @@ func runGuiChecks(on delegate: AppDelegate) {
         return data.split(separator: 10).map { try! JSONDecoder().decode([String].self, from: Data($0)) }
     }
 
+    delegate.trimSaveDelay = 0.1
     var nativeLevel: OutputLevel? = OutputLevel(device: 100, percent: 63, muted: false)
     delegate.readOutputLevel = { nativeLevel }
     struct VolumeCommand: Decodable, Equatable { let delta: Int; let mute: Bool? }
@@ -79,7 +80,15 @@ func runGuiChecks(on delegate: AppDelegate) {
     mode("live")
     activate("Connect", in: root)
     expect("Connected") { root.items.first?.title == "Connected" }
-    expect("Per-room trim hint") { defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 225 }
+    expect("Current-generation sender mean") { root.item(withTitle: "Mac sender delay · 71.4 ms avg") != nil }
+    precondition(root.item(withTitle: "Measure speaker delay with microphone…")?.isEnabled == true)
+    precondition(root.item(withTitle: "Speaker delay · unmeasured") != nil)
+    let delayRow = root.item(withTitle: "Mac sender delay · 71.4 ms avg")!
+    try! Data().write(to: directory.appendingPathComponent("empty-window"))
+    expect("Idle periods expire while the menu is displayed") {
+        root.item(withTitle: "Mac sender delay · Waiting for audio") === delayRow
+    }
+    expect("Remembers actual per-room trim") { defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 225 }
     waitForVolumeSample()
     precondition(volumeCommands().isEmpty, "A new connection preserves room gain")
     nativeLevel = OutputLevel(device: 100, percent: 58, muted: false)
@@ -114,7 +123,7 @@ func runGuiChecks(on delegate: AppDelegate) {
     mode("live")
     activate("Connect", in: root)
     expect("Fast manual connect") { root.items.first?.title == "Connected" }
-    precondition(arguments().last?.suffix(2) == ["--profile", "fast"])
+    precondition(arguments().last?.suffix(4) == ["--profile", "fast", "--trim-ms", "175"])
     notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
     notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
     expect("Fast wake falls back to adaptive") { root.items.first?.title == "Connected · adaptive recovery" }
@@ -122,6 +131,8 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(recovered.suffix(5) == ["--profile", "adaptive", "--recover", "--trim-ms", "175"])
     activate("Disconnect", in: root)
     expect("Manual disconnect") { root.items.first?.title == "Disconnected" }
+    precondition(!root.items.contains { $0.title.hasPrefix("Mac sender delay") })
+    precondition(root.item(withTitle: "Measure speaker delay with microphone…") == nil)
     activate("Adaptive", in: root.item(withTitle: "Buffering")!.submenu!)
     mode("transient")
     activate("Connect", in: root)
@@ -147,13 +158,14 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate("Disconnect", in: root)
     expect("Stop higher-resolution test") { root.items.first?.title == "Disconnected" }
     precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: higher)?.state == .on)
+    defaults.set(["test-room": 225], forKey: "trimByRoom")
     activate(minimum, in: root.item(withTitle: "Buffering")!.submenu!)
     precondition(Set(defaults.stringArray(forKey: "minimumDelayRooms") ?? []) == ["other-room", "test-room"])
     precondition(defaults.string(forKey: "bufferProfile") == "adaptive")
     activate("Connect", in: root)
     expect("Explicit per-room minimum delay with chosen audio format") { root.items.first?.title == "Connected · 24-bit WAV" }
     let minimumRun = arguments().last!
-    precondition(minimumRun.suffix(4) == ["--profile", "immediate", "--format", "wav24"])
+    precondition(minimumRun.contains("immediate") && minimumRun.contains("wav24") && minimumRun.suffix(2) == ["--trim-ms", "225"])
     precondition(root.item(withTitle: "Buffering")?.isEnabled == false)
     notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
     notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
@@ -169,7 +181,7 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate(standard, in: root.item(withTitle: "Audio format")!.submenu!)
     activate("Connect", in: root)
     expect("Explicit per-room minimum delay with standard audio") { root.items.first?.title == "Connected" }
-    precondition(arguments().last?.suffix(2) == ["--profile", "immediate"])
+    precondition(arguments().last?.contains("immediate") == true && arguments().last?.suffix(2) == ["--trim-ms", "225"])
     activate("Disconnect", in: root)
     expect("Stop standard minimum-delay test") { root.items.first?.title == "Disconnected" }
     activate("Conservative", in: root.item(withTitle: "Buffering")!.submenu!)

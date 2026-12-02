@@ -122,7 +122,7 @@ while True:
                 if profile == "immediate" and not recovering:
                     self.assertEqual(ready[0]["step_ms"], 5)
                     self.assertEqual(ready[0]["cushion_ms"], 0)
-                    self.assertEqual(ready[0]["trim_ms"], 350 if bits == 24 else 375)
+                    self.assertEqual(ready[0]["trim_ms"], 350)
                 elif recovering:
                     self.assertNotIn("step_ms", ready[0])
                     self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), (350, 80))

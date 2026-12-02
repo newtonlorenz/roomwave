@@ -111,6 +111,8 @@ def pull(bridge, stream, writer, own, count):
                     with cap.lock:
                         if cap.queue:
                             block = cap.queue.popleft()
+                            if isinstance(block, tuple):
+                                _, block = block  # Timestamped native capture.
                             cap.sent += 1
                             break
             if block == bridge.SILENCE:

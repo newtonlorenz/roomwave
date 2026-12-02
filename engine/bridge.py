@@ -134,11 +134,27 @@ def wave_format(name="wav16"):
 
 
 class Capture:
+    input_waiters = 0
+    music_reference = None
+    taken_at = None
+
+    def observe_music(self, raw, read_at, remaining):
+        reference = self.music_reference
+        if reference is not None:
+            # Backdate the acoustic feature timestamp across a batched pipe read.
+            reference.offer(raw, read_at - remaining / (RATE * 2 * 4))
+
+    def stop_observing_music(self):
+        reference = self.music_reference
+        if reference is not None:
+            reference.cancel()
+
     def __init__(self, args):
         selected = getattr(args, "format", "wav16")
         self.wave = wave_format("wav16" if getattr(args, "recover", False) else selected)
         self.queue = collections.deque(maxlen=24)
         self.lock = threading.Lock()
+        self.input_ready = threading.Condition(self.lock)
         self.target = 8
         self.live = False
         self.drops = self.underruns = self.sent = 0
@@ -175,16 +191,31 @@ class Capture:
             return
         remainder = bytearray()
         for data in iter(lambda: self.proc.stdout.read(8192), b""):
+            read_at = time.monotonic()
             remainder.extend(data)
             while len(remainder) >= CAPTURE_BYTES:
-                block = self.wave.capture_block(remainder[:CAPTURE_BYTES])
+                raw = remainder[:CAPTURE_BYTES]
                 del remainder[:CAPTURE_BYTES]
+                self.observe_music(raw, read_at, len(remainder))
+                block = self.wave.capture_block(raw)
                 with self.lock:
                     if self.live and len(self.queue) == self.queue.maxlen:
                         self.drops += 1
-                    self.queue.append(block)
+                    self.queue.append((read_at, block))
+                    if self.input_waiters:
+                        self.input_ready.notify_all()
                     self.last_capture = time.monotonic()
                 self.ready.set()
+
+    def wait_for_input(self, timeout):
+        with self.input_ready:
+            if self.queue:
+                return True
+            self.input_waiters += 1
+            try:
+                return self.input_ready.wait_for(lambda: bool(self.queue), timeout)
+            finally:
+                self.input_waiters -= 1
 
     def check(self):
         if self.error:
@@ -205,11 +236,14 @@ class Capture:
         with self.lock:
             if self.queue:
                 self.sent += 1
-                return self.queue.popleft()
+                self.taken_at, block = self.queue.popleft()
+                return block
+            self.taken_at = None
             self.underruns += 1
             return self.wave.silence
 
     def close(self):
+        self.stop_observing_music()
         self.format_seen.set()
         if self.proc.poll() is None:
             self.proc.terminate()
@@ -245,10 +279,13 @@ class ArrivalCapture(Capture):
                 data = self.proc.stdout.read(8192)
                 if not data:
                     return
+                read_at = time.monotonic()
                 remainder.extend(data)
                 while len(remainder) >= self.frame_bytes:
-                    block = self.wave.encode(remainder[:self.frame_bytes])
+                    raw = remainder[:self.frame_bytes]
                     del remainder[:self.frame_bytes]
+                    self.observe_music(raw, read_at, len(remainder))
+                    block = self.wave.encode(raw)
                     with self.arrival:
                         # Before live, only the newest input could ever be used.
                         # During live, apply backpressure instead of overwriting.
@@ -261,7 +298,7 @@ class ArrivalCapture(Capture):
                             self.error = RuntimeError("The live audio writer stalled.")
                             return
                         self.last_capture = time.monotonic()
-                        self.queue.append((self.last_capture, block))
+                        self.queue.append((read_at, block))
                         self.arrival.notify_all()
                     self.ready.set()
         finally:
@@ -302,6 +339,32 @@ class Stream:
         self.active = self.live = self.played = False
         self.claimed = False
         self.last_write = 0
+        self.short_buffer = False
+        # Both senders produce at most 200 blocks/s in steady state; leave
+        # headroom for bursts and bound memory even without a supervisor.
+        self.sender_delays = collections.deque(maxlen=2048)
+
+    def wrote(self, own, captured_at):
+        finished = time.monotonic()
+        with self.lock:
+            if own != self.generation:
+                return
+            self.last_write = finished
+            if captured_at is not None:
+                self.sender_delays.append((finished, finished - captured_at))
+
+    def report_sender_delay(self):
+        cutoff = time.monotonic() - 5
+        with self.lock:
+            if not self.live:
+                return
+            generation = self.generation
+            while self.sender_delays and self.sender_delays[0][0] < cutoff:
+                self.sender_delays.popleft()
+            count = len(self.sender_delays)
+            average = sum(delay for _, delay in self.sender_delays) * 1000 / count if count else None
+        emit("sender_delay", generation=generation, samples=count,
+             mean_ms=round(average, 2) if average is not None else None)
 
     @property
     def wave(self):
@@ -317,6 +380,10 @@ class Stream:
         with self.lock:
             self.generation += 1
             own = self.generation
+            self.sender_delays.clear()
+            if self.live:
+                self.cap.stop_observing_music()
+                emit("stream_disconnected")
             self.active, self.live = True, False
             with self.cap.lock:
                 self.cap.live = False
@@ -333,6 +400,7 @@ class Stream:
             with self.lock:
                 if own == self.generation:
                     self.active = self.live = False
+                    self.cap.stop_observing_music()
                     emit("stream_disconnected")
                     with self.cap.lock:
                         self.cap.live = False
@@ -351,7 +419,22 @@ class Stream:
                 with self.cap.lock:
                     depth_error = self.cap.target - len(self.cap.queue)
                 drift += max(-.000001, min(.000001, depth_error * .0000002))
-            if self.stop.wait(max(0, start + k * .01 + extra + drift - time.monotonic())):
+            due = start + k * .01 + extra + drift
+            if self.short_buffer and k > 260:
+                # Restore the normal schedule after a late callback without
+                # sending a burst of adjacent 10 ms chunks in one scheduler tick.
+                due = max(due, self.last_write + .005)
+            if self.stop.wait(max(0, due - time.monotonic())):
+                return
+            if self.short_buffer and k >= 260 and not self.cap.wait_for_input(.060):
+                with self.lock:
+                    if own != self.generation or not self.lease.valid() or self.stop.is_set():
+                        return
+                    self.cap.error = RuntimeError("Capture exceeded the short buffer. Reconnecting with Adaptive.")
+                # Allow the supervisor to check ownership and release a playing
+                # source before HTTP EOF makes a renderer report STOPPED. No
+                # further audio is written. Stop wakes the handler on cleanup.
+                self.stop.wait(2)
                 return
             with self.lock:
                 if own != self.generation or not self.lease.valid() or self.stop.is_set():
@@ -359,11 +442,13 @@ class Stream:
                 if k == 260:
                     self.cap.start_live(self.cushion)
                     self.played = self.live = True
-                    emit("live_ready", trim_ms=trim, cushion_ms=self.cushion * 10,
+                    emit("live_ready", generation=own, trim_ms=trim, cushion_ms=self.cushion * 10,
                          format=f"wav{wave.bits}")
                 block = self.cap.take() if k >= 260 else wave.silence
-            writer.write(wave.noise[k % len(wave.noise)] if block is wave.silence else block)
-            self.last_write = time.monotonic()
+                captured_at = self.cap.taken_at if isinstance(self.cap, Capture) else None
+            filler = block is wave.silence
+            writer.write(wave.noise[k % len(wave.noise)] if filler else block)
+            self.wrote(own, None if filler else captured_at)
 
 
 class ArrivalStream(Stream):
@@ -389,7 +474,7 @@ class ArrivalStream(Stream):
                 return
             self.cap.start_live(0)
             self.played = self.live = True
-            emit("live_ready", format=f"wav{self.wave.bits}", trim_ms=self.trim,
+            emit("live_ready", generation=own, format=f"wav{self.wave.bits}", trim_ms=self.trim,
                  cushion_ms=0, step_ms=5, retained_chunks=0)
         # Each advertised 10 ms block contains two 5 ms writes.
         for _ in range((self.wave.blocks - self.warm_blocks) * 2):
@@ -402,8 +487,9 @@ class ArrivalStream(Stream):
             return False
         # The production socket enforces a one-second write timeout. The frame
         # is already quantised to the selected depth, including digital silence.
+        captured_at = getattr(self.cap, "taken_at", None)
         writer.write(block)
-        self.last_write = time.monotonic()
+        self.wrote(own, captured_at)
         with self.cap.lock:
             self.cap.sent += 1
         return True
@@ -452,7 +538,7 @@ class ArrivalStream(Stream):
                     return None
                 with cap.arrival:
                     if cap.queue:
-                        _, frame = cap.queue.popleft()
+                        cap.taken_at, frame = cap.queue.popleft()
                         cap.arrival.notify_all()
                         return frame
         return None
@@ -590,9 +676,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
     start_action("Play", Speed="1")
     begin = attempt = time.monotonic()
     was_live = False
-    retries = errors = last_glitches = 0
-    clean_since = None
-    hinted_generation = None
+    retries = errors = 0
     check_transport = begin
     parent = os.getenv("ROOMWAVE_PARENT_PID")
     while not stop.wait(.30):
@@ -608,23 +692,13 @@ def supervise(args, target, cap, stream, url, previous, stop):
         if now < check_transport:
             continue
         check_transport = now + 1
+        stream.report_sender_delay()
         if not owned(target, url):
             raise SourceChanged()
         state = target.av("GetTransportInfo").get("CurrentTransportState")
         if state == "PAUSED_PLAYBACK" or (was_live and state == "STOPPED"):
             raise SpeakerStopped()
         glitches = cap.drops + cap.underruns
-        if not stream.live or glitches != last_glitches or stream.generation != hinted_generation:
-            clean_since = None
-            hinted_generation = stream.generation
-        elif clean_since is None:
-            clean_since = now
-        elif (profile == "adaptive" and stream.trim < 350
-              and now - clean_since >= 120):
-            # Apply on the next connection. Changing trim mid-track causes gaps.
-            emit("adaptive_trim", trim_ms=stream.trim + 25)
-            clean_since = float("inf")
-        last_glitches = glitches
         unstable = profile != "stable" and glitches - errors >= 3
         disconnected = not stream.active and now - max(attempt, stream.last_write) > 5
         stalled = stream.active and now - stream.last_write > 3
@@ -647,6 +721,8 @@ def supervise(args, target, cap, stream, url, previous, stop):
         with stream.lock:
             stream.generation += 1
             stream.active = stream.live = False
+            cap.stop_observing_music()
+            stream.short_buffer = False
             fallback_trim = 350 if profile == "fast" else 200
             stream.trim = min(stream.trim, fallback_trim if retries == 1 else 0)
             stream.cushion = min(16, stream.cushion + 4)
@@ -664,16 +740,21 @@ def supervise(args, target, cap, stream, url, previous, stop):
         attempt = time.monotonic()
 
 
-def volume_commands(data):
-    """Combine pending Mac slider/key changes without replaying intermediate values."""
+def control_commands(data):
+    """Coalesce pending volume changes and the most recent measurement request."""
     delta = 0
-    mute = None
+    mute = measurement = None
     for line in data.splitlines():
         try:
             command = json.loads(line)
         except (UnicodeError, ValueError):
             continue
         if not isinstance(command, dict):
+            continue
+        if "measure_music" in command:
+            token, generation = command["measure_music"], command.get("generation")
+            if type(token) is int and 0 < token <= 0x7fffffff and type(generation) is int:
+                measurement = (token, generation)
             continue
         adjustment, muted = command.get("delta"), command.get("mute")
         if type(adjustment) is not int or not -100 <= adjustment <= 100:
@@ -683,7 +764,7 @@ def volume_commands(data):
         delta += adjustment
         if muted is not None:
             mute = muted
-    return max(-100, min(100, delta)), mute
+    return max(-100, min(100, delta)), mute, measurement
 
 
 def handle_volume_input(descriptor, target, stream, url, stop):
@@ -704,15 +785,20 @@ def handle_volume_input(descriptor, target, stream, url, stop):
             return
         if not sep or not stream.live or stop.is_set():
             continue
-        delta, mute = volume_commands(complete)
-        if not delta and mute is None:
-            continue
+        delta, mute, measurement = control_commands(complete)
         generation = stream.generation
 
         def still_live():
             return (stream.live and stream.generation == generation
                     and stream.lease.valid() and not stop.is_set())
 
+        if measurement is not None and measurement[1] == generation:
+            from music_reference import MusicReference
+            with stream.lock:
+                if still_live():
+                    MusicReference.start(measurement[0], stream.cap, emit)
+        if not delta and mute is None:
+            continue
         try:
             result = target.adjust_playback_volume(url, still_live, delta, mute)
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -723,14 +809,12 @@ def handle_volume_input(descriptor, target, stream, url, stop):
 
 
 def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
-    if profile == "immediate":
-        if recovering:
-            return 350, 8
-        return (350 if audio_format == "wav24" else 375), 0
     if profile == "stable":
         return 0, 12
-    if profile == "fast" and not recovering:
-        return (350 if audio_format == "wav24" else 400), 4
+    if not recovering and profile in {"fast", "immediate"}:
+        # Keep the room's Adaptive startup margin. These modes shorten only
+        # the Mac queue, which can be tested independently of speaker buffering.
+        return trim_ms, 4 if profile == "fast" else 0
     return trim_ms, 8
 
 
@@ -761,6 +845,7 @@ def run(args, target, stop):
             if time.monotonic() >= deadline:
                 raise ConfigurationError("Capture did not initialise. Check System Audio Recording permission.")
         stream = stream_type(cap, target, stop, trim, cushion)
+        stream.short_buffer = args.profile == "fast" and not args.recover
         server = RoomServer((target.local_ip, 0), handler_for(stream))
         server.room_ip = target.ip
         stack.callback(server.server_close)

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "experiments")]
 import bridge
 import riff_padding
+from wire_http_fixture import wire_server
 
 
 class PaddingTests(unittest.TestCase):
@@ -58,21 +59,18 @@ class PaddingTests(unittest.TestCase):
                         arrival.notify_all()
                 cap = SimpleNamespace(wave=fmt, lock=lock, arrival=arrival, queue=queue,
                                       start_live=start_live, error=None, pump_done=threading.Event(),
-                                      live=False, sent=0)
+                                      live=False, sent=0, stop_observing_music=lambda: None)
                 class FastWarmup(threading.Event):
                     def wait(self, timeout=None):
                         return self.is_set()
                 stop = FastWarmup()
                 stream = bridge.ArrivalStream(cap, SimpleNamespace(ip="127.0.0.1"), stop, 350, 0)
                 self.assertTrue(stream.route.endswith("/stream.wav"))
-                server = bridge.RoomServer(("127.0.0.1", 0), bridge.handler_for(stream))
-                server.room_ip = "127.0.0.1"
-                server.daemon_threads = False
-                thread = threading.Thread(target=server.serve_forever,
-                                          kwargs={"poll_interval": .01}, daemon=True)
-                thread.start()
-                try:
-                    stream.lease.renew()
+                def wake():
+                    with arrival:
+                        arrival.notify_all()
+
+                with wire_server(bridge, stream, wake=wake) as server:
                     for method in ["HEAD", "GET"]:
                         conn = http.client.HTTPConnection(*server.server_address, timeout=2)
                         try:
@@ -97,13 +95,7 @@ class PaddingTests(unittest.TestCase):
                             self.assertEqual(response.read(1440), chunk)
                         finally:
                             conn.close()
-                finally:
-                    stop.set()
-                    with arrival:
-                        arrival.notify_all()
-                    server.shutdown()
-                    server.server_close()
-                    thread.join(1)
+                self.assertFalse(stream.active)
 
     def test_rejects_unsupported_size(self):
         with self.assertRaises(ValueError), riff_padding.install(bridge, 0):

@@ -2,7 +2,7 @@
 
 ## Install
 
-1. Download the ZIP for your Mac’s architecture from [Releases](https://github.com/newtonlorenz/roomwave/releases). To check the download, put its companion checksum in the same folder and run `shasum -a 256 -c Roomwave-*.zip.sha256`.
+1. Download the Apple silicon ZIP from [Releases](https://github.com/newtonlorenz/roomwave/releases): choose 0.4.1 for basic playback or 0.8.0 to try the newer controls and buffering. Intel Macs need to [build from source](../README.md#build-it-yourself). To check the download, put its companion checksum in the same folder and run `shasum -a 256 -c Roomwave-*.zip.sha256`.
 2. Unzip and move **Roomwave.app** to your personal Applications folder (`~/Applications`). Open it from Finder. The release includes the audio helper and Python runtime. It requires macOS 14.2 or later.
 3. Choose the speaker icon in the menu bar, select a room and click **Connect**. Connecting replaces the room’s current source. macOS may request Local Network and System Audio Recording access. If capture is denied, review Privacy & Security in System Settings, quit Roomwave and open it again.
 4. In 0.5.0 and later, adjust volume with the Mac’s usual controls. The menu’s **Volume** slider sets the room’s absolute level. **Disconnect** releases the capture tap and restores local output.

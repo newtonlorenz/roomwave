@@ -16,6 +16,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "experiments"), str(root / "engine")]
 import aiff_wire
 import bridge
+from wire_http_fixture import wire_server
 
 
 class AiffTest(unittest.TestCase):
@@ -64,19 +65,14 @@ class AiffTest(unittest.TestCase):
                 raw = array.array("f", [1 / (1 << (bits-1)), -3 / (1 << (bits-1))] * 480)
                 cap = SimpleNamespace(wave=fmt, lock=threading.Lock(), live=False,
                                       queue=[], target=8, start_live=lambda n: None,
-                                      take=lambda: fmt.encode(raw.tobytes()))
+                                      take=lambda: fmt.encode(raw.tobytes()),
+                                      stop_observing_music=lambda: None)
                 stream = bridge.Stream(cap, SimpleNamespace(ip="127.0.0.1"), TrialClock(), 350, 8)
                 descriptor = ElementTree.fromstring(bridge.metadata(stream.route)).find(".//{*}res")
                 self.assertEqual(descriptor.get("protocolInfo"), "http-get:*:audio/x-aiff:*")
                 self.assertTrue(stream.route.endswith(".aiff"))
                 self.assertFalse(stream.allowed("127.0.0.1", stream.route))
-                stream.lease.renew()
-                server = bridge.RoomServer(("127.0.0.1", 0), bridge.handler_for(stream))
-                server.room_ip = "127.0.0.1"
-                thread = threading.Thread(target=server.serve_forever,
-                                          kwargs={"poll_interval": .01}, daemon=True)
-                thread.start()
-                try:
+                with wire_server(bridge, stream) as server:
                     for method in ["HEAD", "GET"]:
                         conn = http.client.HTTPConnection(*server.server_address, timeout=2)
                         try:
@@ -97,8 +93,4 @@ class AiffTest(unittest.TestCase):
                             self.assertEqual(r.read(len(fmt.silence)), fmt.encode(raw.tobytes()))
                         finally:
                             conn.close()
-                finally:
-                    stream.stop.set()
-                    server.shutdown()
-                    server.server_close()
-                    thread.join(1)
+                self.assertFalse(stream.active)

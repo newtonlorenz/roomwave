@@ -10,6 +10,12 @@ The [0.4.1 startup and CPU trials](startup.md) measure the first audible sound, 
 
 [Can a 24-bit stereo pair hold 118 ms?](stability.md) covers repeated connections, microphone continuity, and checks from captured PCM to HTTP.
 
+## Checking alternative routes
+
+[Live HDMI surround routing](cinema.md) includes the private process tap, hardware-free tests, a silent HDMI check and the limits of the measured timing.
+
+Use `python3 experiments/pair_links.py --room "$room"` with an explicitly selected stereo room ID to check Ethernet links. Both speakers must be discoverable and their reports must agree. The check prints each side and the coordinator without network addresses or device IDs. A missing link does not distinguish an unplugged cable from a port or negotiation problem. A link alone does not establish which path carries every packet.
+
 ## Acoustic trials
 
 | Format | Startup trim | Local cushion | Pulses matched | Median capture to microphone |
@@ -78,6 +84,35 @@ python3 experiments/acoustic.py --room '<chosen room ID>' \
   --wire-timing --music-probe --pulse-sets 2
 ```
 
+### Adaptive music
+
+For a local check without a speaker or microphone, compare the delivered 24-bit samples to the synthetic source while repeatedly stalling capture. Use `--product-profile music-safe` to check the protected retry. Omit `--music-pcm` to measure loopback delay with timing markers.
+
+```sh
+python3 experiments/latency.py --format wav24 --product-profile music \
+  --scenarios stall70 --seconds 60 --repeats 1 --music-pcm
+```
+
+For an audible timing check, use the meter built above with a 48 kHz microphone and an idle room. Each marker begins with a 20 ms pilot for the capture and socket checks, followed by an 80 ms frequency sweep for microphone correlation. The meter holds a short window of samples in memory. Treat sweep results as onset timings only. Within-tone continuity remains unverified. For the zero-trim control, replace `--product-profile music` with `--product-profile adaptive --trim-ms 0`.
+
+```sh
+python3 experiments/acoustic.py --room '<chosen room ID>' \
+  --tap ~/Applications/Roomwave.app/Contents/Resources/audiotee \
+  --meter build/roomwave-meter --product-profile music --format wav24 \
+  --wire-timing --music-probe --stronger-music --sweep
+```
+
+In 0.9.1, repeat the same acoustic run with `--product-profile music-low` to check the shorter speaker buffer. Keep the volume and microphone position unchanged. For a more severe loopback check, the optional `stall100` scenario delays a capture delivery by 100 ms once a second. It runs without a speaker or microphone.
+
+```sh
+python3 experiments/latency.py --format wav24 --product-profile music-low \
+  --scenarios stall100 --seconds 60 --repeats 1 --music-pcm
+```
+
+In 0.9.2 use `--product-profile music-quick` in both commands to measure Quick start. Compare against `music-low` on a fresh connection, leaving the room, microphone and volume unchanged. The loopback check excludes each profile’s own warm-up and verifies the first live block onwards. For startup timing compare `stream_to_live_ms` in the acoustic run's `live_ready` event. [Quick start results](../docs/verification.md#092-quick-start)
+
+### 355 ms listening trial
+
 To repeat the 355 ms listening trial, keep the same room volume and microphone position for each connection. In the following macOS shell example, set `room` to an explicitly selected idle room ID. Each invocation connects afresh. With 48 kHz WAV24, Adaptive uses 10 ms live writes and an 80 ms local cushion. The trial changes the startup trim to 355 ms.
 
 ```sh
@@ -101,3 +136,23 @@ With `--wire-timing`, `downstream_timing.mean_ms` is the mean from completed soc
 The JSON reports the arithmetic mean and median capture-to-microphone delay across matched pips when at least five match. Check `matched_onsets` against `expected`. A fast average can coexist with missing sound. The separate `music_probe` result includes the time actually assessed between pips and the longest deep dip. A pass requires the level pattern to track in all three measured bands and complete microphone coverage. A dip requires a drop of more than 12 dB in all three bands for two consecutive 5 ms windows. Room reflections and ambient sound can mask losses. A single microphone can also miss a fault affecting just one speaker. Use a repeat from a fresh connection and a music listening check before selecting a setting.
 
 The meter sends three narrow-band magnitudes per window to the local analysis process. The result contains summary counts, durations and a correlation score. It contains no microphone samples. Run `python3 -m unittest discover -s tests -p test_music_probe.py` to exercise the Swift meter entirely offline with clean delayed PCM, an injected 30 ms mute between pips, and missing microphone data.
+
+
+## When the music masks timing tones
+
+For the synthetic music probe, add `--isolate-markers` alongside `--music-probe` and rebuild the meter using the command above. This option requires 48 kHz microphone input. It subtracts the six known backing frequencies from the 10 ms onset and 5 ms continuity calculations. It leaves the music-band measurements, envelope audit, playback samples and volume unchanged. Output marks these runs with `isolated_markers`. Keep them separate from measurements with the original detector.
+
+In a simulation with the stronger synthetic backing and an intact marker attenuated by 8 or 9 dB, the original detector missed the fourth and eighth tones. With marker isolation, the main continuity check accepted 1,000 intact tones and identified 1,000 deliberate 15 ms gaps across 0, 6, 8, 9 and 12 dB attenuation. The independent envelope audit still missed some gaps. Use `python3 -m unittest discover -s tests -p test_music_probe.py` for a smaller regression test with a simulated reflection, a music-only negative control and known interruptions.
+
+### Short stereo pair comparison
+
+All runs used a wired coordinator and a partner reporting no Ethernet link. The Mac sent native 48 kHz stereo WAV24 with 10 ms writes. Each completed run used eight tones and the stronger synthetic programme at the same room volume. Delay means below include matched onsets only.
+
+| Startup trim / Mac buffer | Detector | Matched | Capture to mic | Socket write to mic | Sender underruns |
+|---|---|---:|---:|---:|---:|
+| 355 / 80 ms | Original | 6/8 | 180.4 ms | 172.5 ms | 1 |
+| 340 / 40 ms | Original | 5/8 | 214.0 ms | 183.0 ms | 0 |
+| 325 / 80 ms | Original | 6/8 | 275.6 ms | 206.4 ms | 0 |
+| 340 / 40 ms | Isolated, retry | 5/8 | 407.6 ms | 377.2 ms | 0 |
+
+An additional 340/40 connection ended with a 24-bit stream interruption. The isolated retry detected eight onsets, but only five were consistent enough to match. All five failed the continuity check, even though the sender delivered 1,529 blocks without drops or underruns. The software cannot attribute those flags to a specific physical cause. No run established clean playback or a reliable latency improvement. The app defaults remain unchanged.

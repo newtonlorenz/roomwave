@@ -6,9 +6,11 @@ Use --json for machine-readable pooled results and individual trial statistics.
 Each 10 ms block carries its synthetic sample-completion time and sequence number.
 The local renderer reads the same HTTP WAV stream that a speaker would fetch.
 No audio device, speaker, network discovery, microphone or acoustic measurement is used.
-Jitter25 holds every 100th capture delivery by 25 ms; stall70 holds it by 70 ms.
-Delayed blocks are delivered in order when capture resumes. All profiles use the
-same 350 ms startup trim. Startup, the first 260 keepalive blocks, and the 10 ms
+Jitter25 holds every 100th capture delivery by 25 ms. Stall70 and the optional
+stall100 hold it by 70 and 100 ms respectively.
+Delayed blocks are delivered in order when capture resumes. Manual cushions use
+350 ms trim. The music profiles use their production trim and buffer settings.
+Startup, including the profile's keepalive blocks, and the 10 ms
 acquisition span of each timestamped block are excluded from the steady-state lag.
 Percentiles pool all marked blocks across repeats (nearest rank). Missing counts
 gaps between received sequence numbers. Placeholders count live ticks filled with
@@ -35,7 +37,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 import bridge
 
-SCENARIOS = {"clean": 0, "jitter25": 25, "stall70": 70}
+SCENARIOS = {"clean": 0, "jitter25": 25, "stall70": 70, "stall100": 100}
 # Low-amplitude exact-grid markers survive both original and full-range PCM quantisers.
 MAGIC = 4096
 TAG = struct.Struct("<h12h")
@@ -79,14 +81,19 @@ def music_programme():
     return packed, samples.tobytes()
 
 
-def trial(cushion, scenario, seconds, *, short_buffer=False, audio_format="wav16", music=None):
+def trial(cushion, scenario, seconds, *, short_buffer=False, audio_format="wav16", music=None,
+          product_profile=None):
+    trim, reserve = (bridge.initial_buffer(product_profile, 350, False, audio_format)
+                     if product_profile else (350, cushion // 10))
     stop = threading.Event()
     outcome = {"received": 0, "placeholders": 0, "missing": 0, "out_of_order": 0, "lag": []}
     with contextlib.ExitStack() as stack:
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         # Exercise the actual Capture process/pipe reader, conversion and queue.
         shim = Path(directory) / "capture"
-        argv = [sys.executable, str(Path(__file__).resolve()), "--synthetic-tap", scenario]
+        # A child interpreter does not inherit -B. Avoid creating bytecode
+        # inside a signed bundle when checking the packaged runtime.
+        argv = [sys.executable, "-B", str(Path(__file__).resolve()), "--synthetic-tap", scenario]
         if music is not None:
             path = Path(directory) / "programme.f32"
             path.write_bytes(music[1])
@@ -123,8 +130,9 @@ def trial(cushion, scenario, seconds, *, short_buffer=False, audio_format="wav16
         if not cap.ready.wait(4):
             raise RuntimeError("The synthetic capture helper produced no audio")
         local = "127.0.0.1"
-        stream = bridge.Stream(cap, SimpleNamespace(ip=local), stop, trim=350, cushion=cushion // 10)
-        stream.short_buffer = short_buffer
+        stream = bridge.Stream(cap, SimpleNamespace(ip=local), stop, trim=trim, cushion=reserve)
+        stream.configure_pacing(product_profile or ("fast" if short_buffer else "adaptive"))
+        stream.allow_resume = audio_format == "wav24"
         server = bridge.RoomServer((local, 0), bridge.handler_for(stream))
         server.room_ip = local
         # server_close joins request handlers only in non-daemon mode. Wait for
@@ -155,12 +163,15 @@ def trial(cushion, scenario, seconds, *, short_buffer=False, audio_format="wav16
             phrase = music[0]
             block_size = len(cap.wave.silence)
             offsets = list(range(0, len(phrase), block_size))
-        for index in range(260 + seconds * 100):
+        warm = stream.paced_warmup_blocks
+        for index in range(warm + seconds * 100):
             block = response.read(len(cap.wave.silence))
             arrived = time.monotonic_ns()
             if len(block) != len(cap.wave.silence):
+                if cap.error:
+                    raise RuntimeError(f"Sender stopped after {cap.sent} live blocks: {cap.error}") from cap.error
                 raise RuntimeError("Unexpected end of WAV stream")
-            if index < 260:
+            if index < warm:
                 continue
             if music is not None:
                 # Startup trims an unknown whole number of capture blocks.
@@ -212,8 +223,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--seconds", type=int, default=4, help="live audio duration per trial (minimum 2)")
-    parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
-    parser.add_argument("--cushions", nargs="+", type=int, choices=[80, 60, 40, 20], default=[80, 40, 20])
+    parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=["clean", "jitter25", "stall70"])
+    parser.add_argument("--cushions", nargs="+", type=int, choices=[80, 60, 40, 20])
+    parser.add_argument("--product-profile", choices=list(bridge.MUSIC_BUFFERS),
+                        help="Use the Adaptive music sender, shorter speaker buffer or protected retry")
     parser.add_argument("--music-pcm", action="store_true", help="Compare continuous stereo music byte for byte instead of inserting timing markers. Requires WAV24.")
     parser.add_argument("--short-buffer", action="store_true", help="Enable the experimental paced sender’s late-input handling")
     parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16")
@@ -223,6 +236,13 @@ def main():
         parser.error("Use at least one repeat and two seconds of live audio")
     if args.music_pcm and args.format != "wav24":
         parser.error("--music-pcm requires --format wav24")
+    if args.product_profile:
+        if args.format != "wav24" or args.cushions or args.short_buffer:
+            parser.error("Use --product-profile with --format wav24 and no custom buffer options")
+        _, reserve = bridge.initial_buffer(args.product_profile, 350, False, args.format)
+        args.cushions = [reserve * 10]
+    elif not args.cushions:
+        args.cushions = [80, 40, 20]
     music = music_programme() if args.music_pcm else None
     results = defaultdict(list)
     by_trial = []
@@ -233,13 +253,17 @@ def main():
         for scenario, cushion in configs:
             with contextlib.redirect_stdout(sys.stderr):
                 result = trial(cushion, scenario, args.seconds, short_buffer=args.short_buffer,
-                               audio_format=args.format, music=music)
+                               audio_format=args.format, music=music, product_profile=args.product_profile)
+            if args.product_profile:
+                result["profile"] = args.product_profile
             if music is not None:
                 row = dict(repeat=repeat, scenario=scenario, cushion_ms=cushion, **result)
                 by_trial.append(row)
                 continue
             results[scenario, cushion].append(result)
             row = dict(repeat=repeat, scenario=scenario, cushion_ms=cushion, **summary([result]))
+            if args.product_profile:
+                row["profile"] = args.product_profile
             by_trial.append(row)
             print(f"Trial {repeat}, {scenario}, {cushion} ms: p95 {row['p95_ms']} ms, "
                   f"{row['underruns']} underruns", file=sys.stderr, flush=True)

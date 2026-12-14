@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Callable, Sequence
 import random
+import re
 import secrets
 import select
 import signal
@@ -26,6 +27,13 @@ from xml.sax.saxutils import escape
 
 RATE = 48000
 FRAMES = 480
+# Startup trim in milliseconds, then initial reserve in 480-frame blocks.
+MUSIC_BUFFERS = {
+    "music": (300, 3),
+    "music-low": (345, 4),
+    "music-quick": (360, 4),
+    "music-safe": (225, 8),
+}
 CAPTURE_BYTES = FRAMES * 2 * 4
 BLOCK = FRAMES * 4
 SILENCE = bytes(BLOCK)
@@ -225,10 +233,11 @@ class Capture:
         if self.ready.is_set() and time.monotonic() - self.last_capture > 3:
             raise RuntimeError("Audio capture stalled.")
 
-    def start_live(self, target):
+    def start_live(self, target, *, initial=None):
         with self.lock:
             self.target = target
-            while len(self.queue) > target:
+            keep = target if initial is None else initial
+            while len(self.queue) > keep:
                 self.queue.popleft()
             self.live = True
 
@@ -327,6 +336,184 @@ class Lease:
         return time.monotonic() < self.until and time.time() < self.wall_until
 
 
+class MusicClock:
+    """Borrow a little speaker headroom after late input, then give it back.
+
+    Only the *send time* changes. Audio always advances by 480 frames. The
+    receiver still owns the playback clock. Limit the extra reserve to 40 ms.
+    A separate deadline guards against replaying a stale connection.
+    """
+    LIMIT = .040
+    HOLD = 1.5
+    MIN_GAP = .006
+    MAX_LATE = .080
+    MAX_WRITE_GAP = .100
+
+    def __init__(self, shorter_speaker_buffer=False):
+        self.shorter_speaker_buffer = shorter_speaker_buffer
+        self.extra = 0.0
+        self.hold_until = 0.0
+        self.last_due = None
+        self.latest = None
+        self.stalls = 0
+
+    def deadline(self, base, last_write):
+        if self.last_due is not None and base >= self.hold_until:
+            # Release up to 12.5 ms per second, spread across ordinary writes.
+            self.extra = max(0.0, self.extra - .000125)
+        due = base + self.extra
+        self.last_due = due
+        # A late timer and missing capture share the same deadline. A block
+        # already in the queue can catch up provided both clocks allow it.
+        # Bound time since the last write and total slip independently so
+        # repeated stalls cannot keep moving the limit forward.
+        if self.shorter_speaker_buffer:
+            self.latest = min(last_write + self.MAX_WRITE_GAP, base + self.LIMIT + self.MAX_LATE)
+        else:
+            self.latest = due + self.MAX_LATE
+        return max(due, last_write + self.MIN_GAP)
+
+    def input_timeout(self, now):
+        if not self.shorter_speaker_buffer:
+            return .060
+        return max(0.0, self.latest - now)
+
+    def observe(self, ready, waited):
+        late = ready - self.last_due
+        if ready > self.latest:
+            return False
+        # A late timer with a full input queue needs catch-up, not a larger
+        # input reserve. Charge only time actually spent waiting for capture.
+        if waited >= .003 and late >= .003:
+            self.stalls += 1
+            self.extra = min(self.LIMIT, self.extra + min(waited, late))
+            self.hold_until = ready + self.HOLD
+        return True
+
+
+class LiveResponse:
+    """Keep one WAV clock across the player's metadata probe and Range GET.
+
+    The pacing thread is the only writer of live audio. A new handler lends
+    it the response socket and waits for retirement. Retain at most 120 ms of
+    packed audio in RAM to cover a read racing a completed send. Never seek
+    to arbitrary offsets or start a second capture consumer.
+    """
+    HISTORY = 12
+    WAIT = .075
+
+    def __init__(self, stream, own, handler):
+        self.stream, self.own = stream, own
+        self.wave = stream.wave
+        self.offset = len(self.wave.header)
+        self.recent = collections.deque(maxlen=self.HISTORY)
+        self.condition = threading.Condition()
+        self.pending = None
+        self.current = (handler, None)
+        self.closed = False
+        self.started = False
+        self.resumes = 0
+        self.probes = 0
+
+    def permitted(self):
+        return (not self.closed and self.stream.generation == self.own and
+                self.stream.lease.valid() and not self.stream.stop.is_set())
+
+    def follow(self, handler):
+        # The player sometimes re-reads the header in a separate request
+        # immediately before resuming the original stream. Never dequeue audio
+        # or replace the live producer for that request.
+        value = handler.headers.get("Range")
+        if value is None or value == "bytes=0-":
+            if self.permitted():
+                handler.headers_for_wave(head=False)
+                handler.wfile.write(self.wave.header + self.wave.noise[0])
+                self.probes += 1
+            return
+        match = re.fullmatch(r"bytes=([0-9]{1,10})-", value)
+        offset = int(match[1]) if match else -1
+        done = threading.Event()
+        width = len(self.wave.silence)
+        with self.condition:
+            # Leave room for the next block to be appended before handover.
+            oldest = self.offset - min(len(self.recent), self.HISTORY - 1) * width
+            ok = (self.permitted() and self.pending is None and
+                  oldest <= offset <= self.offset and offset < self.wave.content_length)
+            if ok:
+                self.pending = (handler, done, offset)
+                self.condition.notify_all()
+        if not ok:
+            handler.send_error(416)
+            return
+        # The writer signals the previous client on handover and all remaining
+        # clients on exit, including shutdown, timeouts and lease revocation.
+        while not done.wait(.25):
+            if not self.permitted():
+                return
+
+    def _swap(self, wait):
+        with self.condition:
+            if wait and self.pending is None:
+                self.condition.wait_for(lambda: self.pending is not None or not self.permitted(), self.WAIT)
+            if self.pending is None or not self.permitted():
+                return False
+            handler, done, offset = self.pending
+            self.pending = None
+            previous, retired = self.current
+            self.current = (handler, done)
+            available = self.offset - offset
+        if retired is not None:
+            retired.set()
+        else:
+            # The original request thread now services the replacement.
+            with contextlib.suppress(OSError):
+                previous.connection.shutdown(socket.SHUT_WR)
+        if available < 0:
+            handler.send_error(416)
+            raise ConnectionAbortedError("Player requested unsent audio")
+        handler.headers_for_wave(head=False, offset=offset)
+        if available:
+            tail = b"".join(self.recent)
+            if available > len(tail) or not self.permitted():
+                raise ConnectionAbortedError("Expired resume window")
+            handler.wfile.write(tail[-available:])
+        self.resumes += 1
+        emit("stream_resumed", generation=self.own, replay_bytes=available)
+        return True
+
+    def write(self, block):
+        if not self.permitted():
+            raise ConnectionAbortedError("Live stream expired")
+        with self.condition:
+            self.recent.append(block)
+            self.offset += len(block)
+        # A range arriving during a send can reference that very block. On
+        # takeover _swap delivers its unsent suffix once, without a new RIFF.
+        if self._swap(False):
+            return len(block)
+        if not self.permitted():
+            raise ConnectionAbortedError("Live stream expired")
+        try:
+            written = self.current[0].wfile.write(block)
+            self.started = True
+            return written
+        except OSError:
+            if self.started and self._swap(True):
+                return len(block)
+            raise
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            if self.pending is not None:
+                self.pending[1].set()
+                self.pending = None
+            if self.current[1] is not None:
+                self.current[1].set()
+            self.recent.clear()
+            self.condition.notify_all()
+
+
 class Stream:
     def __init__(self, cap, target, stop, trim, cushion):
         self.cap, self.target, self.stop = cap, target, stop
@@ -340,9 +527,27 @@ class Stream:
         self.claimed = False
         self.last_write = 0
         self.short_buffer = False
+        self.allow_resume = False
+        self.response = None
+        self.music = False
+        self.shorter_speaker_buffer = False
+        self.quick_start = False
+        self.music_clock = None
+        self.recovering = False
         # Both senders produce at most 200 blocks/s in steady state; leave
         # headroom for bursts and bound memory even without a supervisor.
         self.sender_delays = collections.deque(maxlen=2048)
+
+    def configure_pacing(self, profile, recovering=False):
+        self.short_buffer = profile in {"fast", "music-safe"} and not recovering
+        self.quick_start = profile == "music-quick" and not recovering
+        self.shorter_speaker_buffer = self.quick_start or (profile == "music-low" and not recovering)
+        self.music = self.shorter_speaker_buffer or (profile == "music" and not recovering)
+        self.recovering = recovering or profile == "music-safe"
+
+    @property
+    def paced_warmup_blocks(self):
+        return 170 if self.quick_start else 260
 
     def wrote(self, own, captured_at):
         finished = time.monotonic()
@@ -363,8 +568,12 @@ class Stream:
                 self.sender_delays.popleft()
             count = len(self.sender_delays)
             average = sum(delay for _, delay in self.sender_delays) * 1000 / count if count else None
+            health = {}
+            if self.music_clock is not None:
+                health = dict(extra_ms=round(self.music_clock.extra * 1000),
+                              stalls=self.music_clock.stalls)
         emit("sender_delay", generation=generation, samples=count,
-             mean_ms=round(average, 2) if average is not None else None)
+             mean_ms=round(average, 2) if average is not None else None, **health)
 
     @property
     def wave(self):
@@ -377,28 +586,48 @@ class Stream:
                 self.lease.valid() and not self.stop.is_set())
 
     def send(self, handler):
+        handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        handler.connection.settimeout(.150 if self.allow_resume else 1)
         with self.lock:
-            self.generation += 1
-            own = self.generation
-            self.sender_delays.clear()
-            if self.live:
-                self.cap.stop_observing_music()
-                emit("stream_disconnected")
-            self.active, self.live = True, False
-            with self.cap.lock:
-                self.cap.live = False
-            self.last_write = time.monotonic()
+            # The renderer can probe during either of the two warm-up stages.
+            # Once payload has flowed, it owns one timeline until close.
+            follow = self.response if self.response is not None and self.response.started else None
+            orphan = (self.allow_resume and follow is None and
+                      handler.headers.get("Range") not in (None, "bytes=0-"))
+            if follow is None and not orphan:
+                self.generation += 1
+                own = self.generation
+                self.sender_delays.clear()
+                if self.live:
+                    self.cap.stop_observing_music()
+                    emit("stream_disconnected")
+                self.active, self.live = True, False
+                with self.cap.lock:
+                    self.cap.live = False
+                self.last_write = time.monotonic()
+                response = LiveResponse(self, own, handler) if self.allow_resume else None
+                self.response = response
+        if orphan:
+            handler.send_error(416)
+            return
+        if follow is not None:
+            with contextlib.suppress(OSError):
+                follow.follow(handler)
+            return
         try:
-            handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            handler.connection.settimeout(1)
             handler.headers_for_wave(head=False)
             handler.wfile.write(self.wave.header)
-            self.pace(handler.wfile, own)
+            self.pace(response or handler.wfile, own)
         except OSError:
             pass
         finally:
+            if response is not None:
+                response.close()
+                if response.probes or response.resumes:
+                    emit("stream_requests", generation=own, probes=response.probes, resumes=response.resumes)
             with self.lock:
                 if own == self.generation:
+                    self.response = None
                     self.active = self.live = False
                     self.cap.stop_observing_music()
                     emit("stream_disconnected")
@@ -408,29 +637,50 @@ class Stream:
     def pace(self, writer, own):
         wave = self.wave
         trim = self.trim
-        first = min(trim, 200) // 5
-        second = (trim - min(trim, 200)) // 5
+        warm = self.paced_warmup_blocks
+        # Quick start keeps the freshest two blocks at handover. Build the
+        # other two blocks of the normal reserve over the next 40 writes.
+        # Each still carries 480 untouched frames. No live blocks are skipped.
+        ramp_blocks = 40
+        ramp_ms = 20 if self.quick_start else 0
+        first_at = 80 if self.quick_start else 100
+        first = (trim - ramp_ms if self.quick_start else min(trim, 200)) // 5
+        second = 0 if self.quick_start else (trim - min(trim, 200)) // 5
         start = time.monotonic()
         extra = drift = 0.0
+        clock = MusicClock(self.shorter_speaker_buffer) if self.music else None
         for k in range(wave.blocks):
-            if 100 <= k < 100 + first or 200 <= k < 200 + second:
+            if first_at <= k < first_at + first or 200 <= k < 200 + second:
                 extra += .005
-            if k > 260:
+            if ramp_ms and warm < k <= warm + ramp_blocks:
+                extra += ramp_ms / (1000 * ramp_blocks)
+            if k > warm:
                 with self.cap.lock:
-                    depth_error = self.cap.target - len(self.cap.queue)
+                    reserve = round(clock.extra * 100) if clock else 0
+                    depth_error = self.cap.target + reserve - len(self.cap.queue)
                 drift += max(-.000001, min(.000001, depth_error * .0000002))
             due = start + k * .01 + extra + drift
-            if self.short_buffer and k > 260:
+            if clock and k >= warm:
+                due = clock.deadline(due, self.last_write)
+            elif self.short_buffer and k > warm:
                 # Restore the normal schedule after a late callback without
                 # sending a burst of adjacent 10 ms chunks in one scheduler tick.
                 due = max(due, self.last_write + .005)
             if self.stop.wait(max(0, due - time.monotonic())):
                 return
-            if self.short_buffer and k >= 260 and not self.cap.wait_for_input(.060):
+            late = False
+            if (self.short_buffer or clock) and k >= warm:
+                waiting = time.monotonic()
+                timeout = clock.input_timeout(waiting) if clock else .060
+                late = not self.cap.wait_for_input(timeout)
+                if clock and not late:
+                    now = time.monotonic()
+                    late = not clock.observe(now, now - waiting)
+            if late:
                 with self.lock:
                     if own != self.generation or not self.lease.valid() or self.stop.is_set():
                         return
-                    self.cap.error = RuntimeError("Capture exceeded the short buffer. Reconnecting with Adaptive.")
+                    self.cap.error = RuntimeError("Capture exceeded the available reserve. Reconnecting.")
                 # Allow the supervisor to check ownership and release a playing
                 # source before HTTP EOF makes a renderer report STOPPED. No
                 # further audio is written. Stop wakes the handler on cleanup.
@@ -439,12 +689,16 @@ class Stream:
             with self.lock:
                 if own != self.generation or not self.lease.valid() or self.stop.is_set():
                     return
-                if k == 260:
-                    self.cap.start_live(self.cushion)
+                if k == warm:
+                    self.music_clock = clock
+                    if self.quick_start:
+                        self.cap.start_live(self.cushion, initial=2)
+                    else:
+                        self.cap.start_live(self.cushion)
                     self.played = self.live = True
                     emit("live_ready", generation=own, trim_ms=trim, cushion_ms=self.cushion * 10,
-                         format=f"wav{wave.bits}")
-                block = self.cap.take() if k >= 260 else wave.silence
+                         format=f"wav{wave.bits}", recovering=self.recovering, quick_start=self.quick_start)
+                block = self.cap.take() if k >= warm else wave.silence
                 captured_at = self.cap.taken_at if isinstance(self.cap, Capture) else None
             filler = block is wave.silence
             writer.write(wave.noise[k % len(wave.noise)] if filler else block)
@@ -550,14 +804,17 @@ def handler_for(stream):
             super().setup()
             self.connection.settimeout(2)
 
-        def headers_for_wave(self, head):
-            self.send_response(200)
+        def headers_for_wave(self, head, offset=0):
+            self.send_response(206 if offset else 200)
             self.send_header("Content-Type", "audio/vnd.wave;codec=1")
             # Keep the original probe response for WAV16. WAV24 declares
             # the full resource length for both GET and HEAD.
             length = 0 if head and stream.wave.bits == 16 else stream.wave.content_length
-            self.send_header("Content-Length", str(length))
-            self.send_header("Accept-Ranges", "none")
+            self.send_header("Content-Length", str(length - offset))
+            if offset:
+                self.send_header("Content-Range", f"bytes {offset}-{length - 1}/{length}")
+            if not stream.allow_resume:
+                self.send_header("Accept-Ranges", "none")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
 
@@ -643,7 +900,8 @@ def remember(path, data):
 
 
 def requires_idle_source(args):
-    return args.recover or getattr(args, "auto_connect", False) or getattr(args, "profile", None) == "trial355"
+    return (args.recover or getattr(args, "auto_connect", False)
+            or getattr(args, "profile", None) in {"trial355", "music-safe"})
 
 
 def supervise(args, target, cap, stream, url, previous, stop):
@@ -657,13 +915,15 @@ def supervise(args, target, cap, stream, url, previous, stop):
     stream.lease.renew()
     # The generic WAV/PCM descriptor also covers packed 24-bit samples.
     didl = metadata(url, "http-get:*:audio/wav:*") if stream.wave.bits == 24 else metadata(url)
+    recovery = ("The first retry uses a larger 24-bit buffer." if profile in {"music", "music-low", "music-quick"}
+                else "Recovery uses 16-bit WAV.")
+
     def start_action(action, **fields):
         try:
             target.av(action, **fields)
         except OSError as exc:
             if stream.wave.bits == 24:
-                raise RuntimeError("The speaker could not start 24-bit WAV. "
-                                   "Recovery uses 16-bit WAV. " + str(exc)) from exc
+                raise RuntimeError(f"The speaker could not start 24-bit WAV. {recovery} {exc}") from exc
             raise
 
     if requires_idle_source(args) and not can_recover(target, previous):
@@ -709,15 +969,15 @@ def supervise(args, target, cap, stream, url, previous, stop):
         if not (unstable or disconnected or stalled):
             if not stream.live and now - attempt > 16:
                 if stream.wave.bits == 24:
-                    raise RuntimeError("The speaker did not open 24-bit WAV. Recovery uses 16-bit WAV.")
+                    raise RuntimeError(f"The speaker did not open 24-bit WAV. {recovery}")
                 raise RuntimeError("The speaker did not open a playable stream.")
             continue
-        # A new bit depth requires a new URI and capture format. End this session
-        # and let the bounded supervisor start a fresh WAV16 capture after cleanup.
+        # End the session before the bounded supervisor retries at a new
+        # reserve or bit depth. A new format needs its own capture and URI.
         if profile == "immediate":
             raise RuntimeError("Immediate playback was interrupted. Recovery uses adaptive 16-bit WAV.")
         if stream.wave.bits == 24:
-            raise RuntimeError("The 24-bit stream was interrupted. Recovery uses 16-bit WAV.")
+            raise RuntimeError(f"The 24-bit stream was interrupted. {recovery}")
         if retries >= 2:
             raise RuntimeError("The stream remained unstable after two recovery attempts.")
         retries += 1
@@ -727,6 +987,7 @@ def supervise(args, target, cap, stream, url, previous, stop):
             stream.active = stream.live = False
             cap.stop_observing_music()
             stream.short_buffer = False
+            stream.recovering = True
             fallback_trim = 350 if profile == "fast" else 200
             stream.trim = min(stream.trim, fallback_trim if retries == 1 else 0)
             stream.cushion = min(16, stream.cushion + 4)
@@ -771,6 +1032,20 @@ def control_commands(data):
     return max(-100, min(100, delta)), mute, measurement
 
 
+def monitor_room_mute(target, stream, stop):
+    """Use the supervisor's room lease. A slow GetMute must never delay audio."""
+    while not stop.is_set():
+        generation = stream.generation
+        if stream.live and stream.lease.valid():
+            muted = target.read_mute()
+            if (stream.live and stream.generation == generation and stream.lease.valid()
+                    and not stop.is_set()):
+                emit("room_mute", generation=generation, muted=muted)
+            stop.wait(2)
+        else:
+            stop.wait(.25)
+
+
 def handle_volume_input(descriptor, target, stream, url, stop):
     """Read the app's private pipe off the audio and topology-check threads."""
     pending = b""
@@ -813,6 +1088,12 @@ def handle_volume_input(descriptor, target, stream, url, stop):
 
 
 def initial_buffer(profile, trim_ms, recovering, audio_format="wav16"):
+    if profile in MUSIC_BUFFERS and not recovering:
+        if audio_format != "wav24":
+            raise ConfigurationError("Adaptive music requires 24-bit WAV.")
+        # Extra room at the speaker absorbs a late Mac callback. The first
+        # guarded retry restores a larger reserve on both sides at 24 bits.
+        return MUSIC_BUFFERS[profile]
     if profile == "trial355" and not recovering:
         if audio_format != "wav24":
             raise ConfigurationError("The 355 ms listening trial requires 24-bit WAV.")
@@ -853,7 +1134,8 @@ def run(args, target, stop):
             if time.monotonic() >= deadline:
                 raise ConfigurationError("Capture did not initialise. Check System Audio Recording permission.")
         stream = stream_type(cap, target, stop, trim, cushion)
-        stream.short_buffer = args.profile == "fast" and not args.recover
+        stream.configure_pacing(args.profile, args.recover)
+        stream.allow_resume = not immediate and getattr(args, "format", "wav16") == "wav24" and not args.recover
         server = RoomServer((target.local_ip, 0), handler_for(stream))
         server.room_ip = target.ip
         stack.callback(server.server_close)
@@ -861,6 +1143,7 @@ def run(args, target, stop):
         stack.callback(server.shutdown)
         url = f"http://{target.local_ip}:{server.server_port}{stream.route}"
         clear_on_exit = True
+        threading.Thread(target=monitor_room_mute, args=(target, stream, stop), daemon=True).start()
         if getattr(args, "system_volume_input", False):
             threading.Thread(target=handle_volume_input, args=(sys.stdin.fileno(), target, stream, url, stop),
                              daemon=True).start()
@@ -912,7 +1195,7 @@ def main():
     parser.add_argument("command", choices=["run"])
     parser.add_argument("--room", required=True)
     parser.add_argument("--tap", required=True, type=Path)
-    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast", "immediate", "trial355"])
+    parser.add_argument("--profile", default="adaptive", choices=["adaptive", "stable", "fast", "immediate", "trial355", *MUSIC_BUFFERS])
     parser.add_argument("--format", choices=["wav16", "wav24"], default="wav16",
                         help="Stereo PCM precision; automatic recovery uses compatible WAV16")
     parser.add_argument("--trim-ms", type=int, default=350, choices=range(0, 351, 25))
@@ -923,6 +1206,8 @@ def main():
     parser.add_argument("--system-volume-input", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--seconds", type=int, default=0)
     args = parser.parse_args()
+    if args.profile in MUSIC_BUFFERS and (args.recover or args.format != "wav24"):
+        parser.error("Adaptive music requires --format wav24 without --recover.")
     if args.profile == "trial355" and (args.recover or args.auto_connect or args.format != "wav24"):
         parser.error("The 355 ms listening trial requires a manual connection and --format wav24.")
     stop = threading.Event()

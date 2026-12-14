@@ -3,13 +3,14 @@ import Darwin
 import ServiceManagement
 
 private enum BufferProfile: String, CaseIterable {
-    case adaptive, stable, fast, immediate, trial355
+    case adaptive, music, stable, fast, immediate, trial355
 
-    var usesAdaptiveRecovery: Bool { self == .fast || self == .immediate || self == .trial355 }
+    var usesAdaptiveRecovery: Bool { self == .fast || self == .immediate || self == .trial355 || self == .music }
 
     var title: String {
         switch self {
         case .adaptive: return "Adaptive"
+        case .music: return "Adaptive music (24-bit WAV)"
         case .stable: return "Conservative"
         case .fast: return "Lower latency (experimental)"
         case .immediate: return "Minimum delay (experimental)"
@@ -119,7 +120,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { Set(defaults.stringArray(forKey: "trial355Rooms") ?? []) }
         set { defaults.set(newValue.sorted(), forKey: "trial355Rooms") }
     }
+    private var musicRooms: Set<String> {
+        get { Set(defaults.stringArray(forKey: "musicRooms") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "musicRooms") }
+    }
+    private var shorterMusicRooms: Set<String> {
+        get { Set(defaults.stringArray(forKey: "shorterMusicRooms") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "shorterMusicRooms") }
+    }
+    private var quickStartRooms: Set<String> {
+        get { Set(defaults.stringArray(forKey: "quickStartRooms") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "quickStartRooms") }
+    }
+
+    private func savedTrim(room: String, format: AudioFormat) -> Int? {
+        // Preserve the old preference until this room and format have their own entry.
+        let rooms = defaults.dictionary(forKey: "adaptiveTrimByRoom") ?? [:]
+        let levels = rooms[room] as? [String: Any]
+        let saved = levels?[format.rawValue] ?? defaults.dictionary(forKey: "trimByRoom")?[room]
+        guard let trim = saved as? Int, (0...350).contains(trim), trim % 25 == 0 else { return nil }
+        return trim
+    }
+
     private var bufferProfile: BufferProfile {
+        if let room = selected, musicRooms.contains(room),
+           AudioFormat.preference(for: room, in: defaults) == .higherResolution {
+            return .music
+        }
         if let room = selected, trialRooms.contains(room),
            AudioFormat.preference(for: room, in: defaults) == .higherResolution {
             return .trial355
@@ -128,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return .immediate
         }
         if let saved = defaults.string(forKey: "bufferProfile"),
-           let profile = BufferProfile(rawValue: saved), profile != .immediate, profile != .trial355 {
+           let profile = BufferProfile(rawValue: saved), profile != .immediate, profile != .trial355, profile != .music {
             return profile
         }
         // Earlier releases stored Adaptive/Conservative as a boolean.
@@ -138,7 +165,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scanning = false
     private var discoveryNote: String?
     private var volume: Int?
+    private var speakerMuted: Bool?
+    private weak var speakerStateItem: NSMenuItem?
+    private weak var unmuteItem: NSMenuItem?
+    private var liveRoom: Bool { streamGeneration != nil && intent == selected && intent != nil && !sleeping }
+    #if ROOMWAVE_GUI_TEST
+    var badgeText: String? { item.button?.title }
+    #endif
     private var volumeBusy = false
+    private var settingVolume = false
     private var volumeVersion = 0
     private var volumeInput: FileHandle?
     private var volumeTimer: Timer?
@@ -151,6 +186,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var streamGeneration: Int?
     private var senderDelayTitle = "Mac sender delay · Measuring…"
     private weak var senderDelayItem: NSMenuItem?
+    private weak var reserveItem: NSMenuItem?
+    private var reserveTitle: String?
+    private var reserveBase = 0
+    private var reserveTrim = 0
+    private var sawProgramme = false
+    private var isRecoveryRun = false
     private var activeFormat: AudioFormat?
     private var engine: Process?
     private var intent: String?
@@ -168,8 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "hifispeaker.2", accessibilityDescription: "Roomwave")
-        item.button?.setAccessibilityLabel("Roomwave")
         item.menu = menu
         menu.autoenablesItems = false
         menu.delegate = self
@@ -177,7 +216,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         render()
-        if let room = selected, room == defaults.string(forKey: LoginReconnect.roomKey) {
+        if !CommandLine.arguments.contains("--start-disconnected"),
+           let room = selected, room == defaults.string(forKey: LoginReconnect.roomKey) {
             connectingOnLaunch = true
             intent = room
             launch(room, recovering: false)
@@ -199,14 +239,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return entry
     }
 
+    private func updateSpeakerStatus() {
+        let name = rooms.first { $0.id == selected }?.name ?? defaults.string(forKey: "roomName")
+        let warning = liveRoom && speakerMuted == true
+        let title: String
+        switch speakerMuted {
+        case .some(true): title = "Sonos muted" + (name.map { " · " + $0 } ?? "")
+        case .some(false): title = "Sonos unmuted"
+        case nil: title = "Sonos mute status unavailable"
+        }
+        let label = "Roomwave · " + status + (liveRoom ? " · " + title : "")
+        speakerStateItem?.title = title
+        unmuteItem?.isHidden = !warning || volumeInput == nil
+        unmuteItem?.isEnabled = warning && !settingVolume
+        item.length = warning ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: warning ? "speaker.slash.fill" : "hifispeaker.2",
+                                   accessibilityDescription: warning ? "Sonos muted" : "Roomwave")
+            button.imagePosition = warning ? .imageLeading : .imageOnly
+            button.title = warning ? "Muted" : ""
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
+    }
+
+    @objc private func unmuteSonos() {
+        guard liveRoom, speakerMuted == true, !settingVolume else { return }
+        // Only a deliberate click writes mute. The engine rechecks stream ownership.
+        if !sendControl(["delta": 0, "mute": false]) { NSSound.beep() }
+    }
+
     private func render() {
         menu.removeAllItems()
-        item.button?.toolTip = "Roomwave · " + status
         row(status)
+        if selected != nil && !sleeping && (liveRoom || speakerMuted != nil) {
+            speakerStateItem = row("Sonos")
+            unmuteItem = row("Unmute Sonos", #selector(unmuteSonos))
+        }
+        updateSpeakerStatus()
         if activeFormat != nil && intent != nil && !sleeping {
             let delay = row(senderDelayTitle)
             delay.toolTip = "Mean over the last five seconds from a complete audio block reaching Roomwave to its socket write finishing. Network and speaker buffering add delay."
             senderDelayItem = delay
+            if let reserveTitle {
+                let info = row(reserveTitle)
+                info.toolTip = "Target Mac buffer and the amount removed from speaker startup buffering. These are settings, not measured playback delay."
+                reserveItem = info
+            }
             let speakerDelay = row(playbackMeasurement.title)
             speakerDelay.toolTip = "Average delay from captured music to the sound reaching the Mac’s default microphone, including the speaker, room and microphone path."
             let measure = row("Measure speaker delay with microphone…", #selector(measureSpeakerDelay))
@@ -283,9 +362,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             option.representedObject = profile.rawValue
             option.state = profile == bufferProfile ? .on : .off
             if profile == .immediate { option.isEnabled = selected != nil }
+            if profile == .music {
+                option.isEnabled = selected != nil && preferred == .higherResolution
+                option.toolTip = "Choose 24-bit WAV first. Starts with a small Mac buffer and adds reserve only when audio arrives late."
+            }
             if profile == .trial355 {
                 option.isEnabled = selected != nil && preferred == .higherResolution
                 option.toolTip = "For manual connections. Choose 24-bit WAV first. The trial drains 355 ms at startup and keeps an 80 ms Mac buffer."
+            }
+        }
+        if bufferProfile == .music, let room = selected {
+            options.addItem(.separator())
+            let shorter = row("Shorter speaker buffer", #selector(toggleShorterMusicBuffer), in: options)
+            shorter.state = shorterMusicRooms.contains(room) ? .on : .off
+            shorter.toolTip = "Use 345 ms trim and a 40 ms Mac buffer, with an optional quicker start for this room."
+            if shorterMusicRooms.contains(room) {
+                let quick = row("Quick start (experimental)", #selector(toggleQuickStart), in: options)
+                quick.state = quickStartRooms.contains(room) ? .on : .off
+                quick.toolTip = "Start about 0.9 seconds sooner with 360 ms total trim. Turn this off to return to 345 ms if playback breaks up."
             }
         }
         let login = row("Open at login", #selector(toggleLogin))
@@ -329,7 +423,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         volumeVersion += 1
         volumeBusy = false
+        settingVolume = false
         volume = nil
+        speakerMuted = nil
         status = "Disconnected"
         readVolume()
         render()
@@ -345,13 +441,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let id = selected, !volumeBusy else { return }
         let version = volumeVersion
         volumeBusy = true
+        settingVolume = newVolume != nil
+        if settingVolume { unmuteItem?.isEnabled = false }
         var args = ["volume", "--room", id]
         if let value = newVolume { args += ["--set", String(value)] }
         Helpers.rooms(args) { [weak self] data in
             guard let self, self.volumeVersion == version, self.selected == id else { return }
             self.volumeBusy = false
-            let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Int]
-            self.volume = object?["volume"]
+            self.settingVolume = false
+            let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            self.volume = object?["volume"] as? Int
+            // An older menu read must not overwrite live observations.
+            if !self.liveRoom { self.speakerMuted = object?["muted"] as? Bool }
             if self.volume == nil && newVolume != nil { NSSound.beep() }
             self.render()
         }
@@ -390,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func resetMeasurements() {
         streamGeneration = nil
+        speakerMuted = nil
         senderDelayTitle = "Mac sender delay · Measuring…"
         playbackMeasurement.cancel()
     }
@@ -421,9 +523,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let value = sender.representedObject as? String, let format = AudioFormat(rawValue: value)
         else { return }
         var values = defaults.dictionary(forKey: "formatByRoom") ?? [:]
-        if format == .standard { trialRooms.remove(room) }
+        if format == .standard {
+            trialRooms.remove(room)
+            musicRooms.remove(room)
+            shorterMusicRooms.remove(room)
+            quickStartRooms.remove(room)
+        }
         values[room] = format.rawValue
         defaults.set(values, forKey: "formatByRoom")
+        render()
+    }
+
+    @objc private func toggleShorterMusicBuffer() {
+        guard intent == nil, engine == nil, let room = selected, bufferProfile == .music else { return }
+        if shorterMusicRooms.contains(room) {
+            shorterMusicRooms.remove(room)
+            quickStartRooms.remove(room)
+        } else {
+            shorterMusicRooms.insert(room)
+        }
+        render()
+    }
+
+    @objc private func toggleQuickStart() {
+        guard intent == nil, engine == nil, let room = selected, bufferProfile == .music,
+              shorterMusicRooms.contains(room) else { return }
+        if quickStartRooms.contains(room) {
+            quickStartRooms.remove(room)
+        } else {
+            quickStartRooms.insert(room)
+        }
         render()
     }
 
@@ -433,17 +562,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // This override belongs to one room. Existing global profiles keep their
         // original behaviour when a different room is selected.
         var minimumDelayRooms = Set(defaults.stringArray(forKey: "minimumDelayRooms") ?? [])
-        if profile == .trial355 {
+        if profile == .trial355 || profile == .music {
             guard let room = selected, AudioFormat.preference(for: room, in: defaults) == .higherResolution else { return }
             minimumDelayRooms.remove(room)
-            trialRooms.insert(room)
+            if profile == .music {
+                trialRooms.remove(room)
+                musicRooms.insert(room)
+            } else {
+                musicRooms.remove(room)
+                trialRooms.insert(room)
+            }
         } else if profile == .immediate {
             guard let room = selected else { return }
             trialRooms.remove(room)
+            musicRooms.remove(room)
             minimumDelayRooms.insert(room)
         } else {
             if let room = selected {
                 minimumDelayRooms.remove(room)
+                musicRooms.remove(room)
                 trialRooms.remove(room)
             }
             defaults.set(profile.rawValue, forKey: "bufferProfile")
@@ -498,17 +635,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             finish("Capture helper missing"); return
         }
         let chosenProfile = bufferProfile
-        let useAdaptive = (recovering && chosenProfile.usesAdaptiveRecovery) ||
+        // One guarded retry stays at 24 bits, then use the existing bounded
+        // Adaptive 16-bit fallback. Reuse the same retry budget throughout.
+        let musicRetry = recovering && chosenProfile == .music && attempts == 1
+        isRecoveryRun = recovering
+        let useAdaptive = (recovering && !musicRetry && chosenProfile.usesAdaptiveRecovery) ||
             (connectingOnLaunch && chosenProfile == .trial355)
         let profile: BufferProfile = useAdaptive ? .adaptive : chosenProfile
-        var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", profile.rawValue]
+        let transport: String
+        if musicRetry {
+            transport = "music-safe"
+        } else if profile == .music && shorterMusicRooms.contains(room) {
+            transport = quickStartRooms.contains(room) ? "music-quick" : "music-low"
+        } else {
+            transport = profile.rawValue
+        }
+        var arguments = ["run", "--room", room, "--tap", tap.path, "--profile", transport]
         let preferred = AudioFormat.preference(for: room, in: defaults)
-        let requestedFormat: AudioFormat = recovering ? .standard : preferred
+        let requestedFormat: AudioFormat = recovering && !musicRetry ? .standard : preferred
         if requestedFormat == .higherResolution { arguments += ["--format", requestedFormat.rawValue] }
-        if recovering { arguments.append("--recover") }
+        if recovering && !musicRetry { arguments.append("--recover") }
         if connectingOnLaunch { arguments.append("--auto-connect") }
-        if profile != .stable, profile != .trial355, let trim = defaults.dictionary(forKey: "trimByRoom")?[room] as? Int,
-           (0...350).contains(trim), trim % 25 == 0 {
+        if profile != .stable, profile != .trial355, profile != .music,
+           let trim = savedTrim(room: room, format: requestedFormat) {
             arguments += ["--trim-ms", String(trim)]
         }
         do {
@@ -566,18 +715,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if activeFormat == .standard && AudioFormat.preference(for: room, in: defaults) == .higherResolution {
                 status += adaptiveRecovery ? " · 16-bit WAV" : " · 16-bit WAV recovery"
             }
+            isRecoveryRun = isRecoveryRun || (json["recovering"] as? Bool == true)
+            sawProgramme = false
+            reserveTitle = nil
+            if let trim = json["trim_ms"] as? Int, let cushion = json["cushion_ms"] as? Int {
+                reserveBase = cushion
+                reserveTrim = trim
+                reserveTitle = "Mac buffer · \(cushion) ms target · \(trim) ms trim"
+            }
+            if profile == .music {
+                if json["recovering"] as? Bool == true {
+                    status += " · protected retry"
+                } else {
+                    status += json["quick_start"] as? Bool == true ? " · Quick start" : " · Adaptive music"
+                }
+            }
             if profile == .trial355 { status += " · 355 ms trim trial" }
             if adaptiveRecovery {
                 status += bufferProfile == .trial355 ? " · Adaptive" : " · adaptive recovery"
             }
             saveTrim?.cancel()
-            if profile == .adaptive, let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
+            if profile == .adaptive, !isRecoveryRun, let format = activeFormat, let generation = streamGeneration,
+               let trim = json["trim_ms"] as? Int, (0...350).contains(trim), trim % 25 == 0 {
                 // A short-lived stream is poor evidence for remembering a setting.
                 let save = DispatchWorkItem { [weak self] in
-                    guard let self, self.engine === process, self.intent == room else { return }
-                    var values = self.defaults.dictionary(forKey: "trimByRoom") ?? [:]
-                    values[room] = trim
-                    self.defaults.set(values, forKey: "trimByRoom")
+                    guard let self, self.engine === process, self.intent == room, !self.isRecoveryRun,
+                          self.streamGeneration == generation, self.activeFormat == format, self.sawProgramme else { return }
+                    var values = self.defaults.dictionary(forKey: "adaptiveTrimByRoom") ?? [:]
+                    var levels = values[room] as? [String: Any] ?? [:]
+                    levels[format.rawValue] = trim
+                    values[room] = levels
+                    self.defaults.set(values, forKey: "adaptiveTrimByRoom")
                 }
                 saveTrim = save
                 DispatchQueue.main.asyncAfter(deadline: .now() + trimSaveDelay, execute: save)
@@ -587,22 +755,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   generation == streamGeneration else { return }
             if let samples = json["samples"] as? Int, samples > 0,
                let average = json["mean_ms"] as? Double, average.isFinite, average >= 0 {
+                sawProgramme = true
                 senderDelayTitle = String(format: "Mac sender delay · %.1f ms avg", average)
             } else {
                 senderDelayTitle = "Mac sender delay · Waiting for audio"
             }
             // Update in place so the user's slider and submenus stay interactive.
             senderDelayItem?.title = senderDelayTitle
+            if profile == .music, let extra = json["extra_ms"] as? Int, (0...40).contains(extra) {
+                let title = "Mac buffer · \(reserveBase + extra) ms target · \(reserveTrim) ms trim"
+                reserveTitle = title
+                reserveItem?.title = title
+            }
             return
         case "music_reference":
             if activeFormat != nil { playbackMeasurement.receive(json) }
             return
         case "reconnecting", "stream_disconnected":
+            if kind == "reconnecting" || activeFormat != nil { isRecoveryRun = true }
             activeFormat = nil
             resetMeasurements()
             stopVolumeMonitoring()
             saveTrim?.cancel()
             status = "Waiting for speaker…"
+        case "room_mute":
+            guard liveRoom, let generation = json["generation"] as? Int,
+                  generation == streamGeneration else { return }
+            let muted = json["muted"] as? Bool
+            if muted != speakerMuted {
+                speakerMuted = muted
+                updateSpeakerStatus()
+            }
+            return
         case "system_volume":
             systemVolumeFailed = false
             if !volumeBusy, let newVolume = json["volume"] as? Int { volume = newVolume }

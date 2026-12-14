@@ -1,11 +1,53 @@
 import Foundation
+import Accelerate
 import AVFoundation
 import CoreAudio
 import Darwin
 
-// Keep only narrow-band sums for the 120 ms following each detected tone.
-// Microphone PCM stays in the incoming buffer and is never saved or emitted.
+// The original tone path keeps only narrow-band sums for the 120 ms
+// following each detection. The optional sweep path uses a short memory-only
+// correlation window. Neither path saves or emits microphone PCM.
+
+// The synthetic programme uses exactly these six frequencies in music_probe.py.
+// Each completes an integer number of cycles in 5 and 10 ms at 48 kHz. Project
+// those orthogonal components out of both the power and the 1373 Hz phasor.
+// This affects marker detection only. The independent music detector stays raw.
+private struct BedProjection {
+    let basis: [SIMD16<Double>]
+    let real: SIMD16<Double>
+    let imaginary: SIMD16<Double>
+
+    init(cosine: [Double], sine: [Double]) {
+        let frequencies = [200, 400, 800, 2400, 3200, 4800]
+        var vectors = [SIMD16<Double>]()
+        var re = SIMD16<Double>.zero, im = SIMD16<Double>.zero
+        for i in cosine.indices {
+            var vector = SIMD16<Double>.zero
+            for (j, frequency) in frequencies.enumerated() {
+                let phase = Double(i * frequency) * (2 * Double.pi / 48000)
+                vector[2 * j] = cos(phase)
+                vector[2 * j + 1] = sin(phase)
+            }
+            vectors.append(vector)
+            re += vector * cosine[i]
+            im += vector * sine[i]
+        }
+        basis = vectors
+        real = re
+        imaginary = im
+    }
+
+    func subtract(from window: inout ToneWindow) {
+        guard window.count == basis.count else { return }
+        let coefficients = window.music * (2.0 / Double(window.count))
+        window.energy = max(0, window.energy - (coefficients * window.music).sum())
+        window.real -= (coefficients * real).sum()
+        window.imaginary -= (coefficients * imaginary).sum()
+    }
+}
+
 private struct ToneWindow {
+    var music = SIMD16<Double>.zero
     var count = 0
     var energy = 0.0
     var real = 0.0
@@ -39,10 +81,12 @@ private final class PulseObservation {
     private let width: Int
     private let cosine: [Double]
     private let sine: [Double]
+    private let bed: BedProjection?
     private var windows = [ToneWindow](repeating: ToneWindow(), count: 24)
     private var next = 0
 
-    init(onset: UInt64, rate: Double, cosine: [Double], sine: [Double]) {
+    init(onset: UInt64, rate: Double, cosine: [Double], sine: [Double], bed: BedProjection?) {
+        self.bed = bed
         self.onset = onset
         self.rate = rate
         self.width = cosine.count
@@ -66,6 +110,10 @@ private final class PulseObservation {
                 windows[index].energy += sample * sample
                 windows[index].real += sample * cosine[phase]
                 windows[index].imaginary += sample * sine[phase]
+                if let bed {
+                    windows[index].music += bed.basis[phase] * sample
+                    if phase == width - 1 { bed.subtract(from: &windows[index]) }
+                }
             }
             next = start + upper
         }
@@ -333,6 +381,85 @@ private final class EnvelopeAudit {
     }
 }
 
+// Matched filter for the optional 80 ms sweep in the calibration programme.
+// Compare the whole waveform, so a dip at a single frequency need not hide
+// the marker. Only one template length of microphone history is retained.
+// No samples leave this detector. Peak timing does not certify continuity.
+final class SweepMeter {
+    private static let n = 3840
+    private static let stride = 4
+    private let cosine: [Float], sine: [Float]
+    private let detected: (UInt64, Double, Double) -> Void
+    private var history = [Float](repeating: 0, count: 2 * n)
+    private var position = 0, filled = 0
+    private var energy = 0.0, end = 0.0, best = 0.0, bestRMS = 0.0
+    private var peak: UInt64 = 0, until: UInt64 = 0, ignoreUntil: UInt64 = 0
+    private(set) var count = 0
+
+    init(detected: @escaping (UInt64, Double, Double) -> Void) {
+        self.detected = detected
+        var a = [Float](), b = [Float]()
+        for i in 0..<Self.n {
+            let t = Double(i) / 48000
+            let phase = 2 * Double.pi * (1100 * t + 20000 * t * t)
+            let fade = min(1.0, Double(min(i, Self.n-1-i))/240)
+            a.append(Float(cos(phase) * fade))
+            b.append(Float(sin(phase) * fade))
+        }
+        cosine = a
+        sine = b
+    }
+
+    private func flush() {
+        guard best > 0 else { return }
+        count += 1
+        detected(peak, bestRMS, best)
+        ignoreUntil = peak + 250_000_000
+        best = 0
+    }
+
+    func process(_ ptr: UnsafePointer<Float>, frames: Int, base: UInt64) {
+        if abs(Double(base) - end) > 500_000 {
+            position = 0
+            filled = 0
+            energy = 0
+        }
+        end = Double(base) + Double(frames) * 1e9 / 48000
+        let n = Self.n
+        for i in 0..<frames {
+            let v = ptr[i].isFinite ? ptr[i] : 0
+            let old = filled < n ? 0 : Double(history[position])
+            energy += Double(v) * Double(v) - old * old
+            history[position] = v
+            history[position+n] = v
+            position = (position+1) % n
+            filled = min(n, filled+1)
+            guard filled == n, position % Self.stride == 0 else { continue }
+            // The waveform begins after a 20 ms source/wire timing pilot.
+            let ns = Double(base) + Double(i + 1 - n - 960) * 1e9 / 48000
+            guard ns > 0 else { continue }
+            let start = UInt64(ns)
+            if best > 0 && start > until { flush() }
+            guard start > ignoreUntil, energy > Double(n) * 1e-8 else { continue }
+            var re: Float = 0, im: Float = 0
+            history.withUnsafeBufferPointer { ring in
+                let samples = ring.baseAddress! + position
+                vDSP_dotpr(samples, 1, cosine, 1, &re, vDSP_Length(n))
+                vDSP_dotpr(samples, 1, sine, 1, &im, vDSP_Length(n))
+            }
+            let score = Double(re*re + im*im) * 2 / (Double(n) * energy)
+            if score >= 0.022 && score > best {
+                if best == 0 { until = start + 75_000_000 }
+                best = score
+                peak = start
+                bestRMS = sqrt(energy / Double(n))
+            }
+        }
+    }
+
+    func finish() { flush() }
+}
+
 final class ToneMeter {
     let rate: Double
     private let onsetSize: Int
@@ -342,12 +469,14 @@ final class ToneMeter {
     private let shortSine: [Double]
     private let detected: (UInt64, Double, Double) -> Void
     private let measured: (PulseSummary) -> Void
+    private let onsetBed: BedProjection?
+    private let pulseBed: BedProjection?
     private let audit: EnvelopeAudit?
     private var lastEvent: UInt64 = 0
     private var pulse: PulseObservation?
     private(set) var count = 0
 
-    init(rate: Double, detected: @escaping (UInt64, Double, Double) -> Void,
+    init(rate: Double, isolateMarkers: Bool = false, detected: @escaping (UInt64, Double, Double) -> Void,
          measured: @escaping (PulseSummary) -> Void, audited: ((EnvelopeReport) -> Void)? = nil) {
         audit = audited.map { EnvelopeAudit(rate: rate, emit: $0) }
         self.rate = rate
@@ -360,6 +489,9 @@ final class ToneMeter {
         let width = max(1, Int((rate * 0.005).rounded()))
         shortCosine = Array(cosine.prefix(width))
         shortSine = Array(sine.prefix(width))
+        precondition(!isolateMarkers || rate == 48000)
+        onsetBed = isolateMarkers ? BedProjection(cosine: cosine, sine: sine) : nil
+        pulseBed = isolateMarkers ? BedProjection(cosine: shortCosine, sine: shortSine) : nil
     }
 
     func process(_ ptr: UnsafePointer<Float>, frames: Int, base: UInt64) {
@@ -373,7 +505,9 @@ final class ToneMeter {
                     window.energy += v * v
                     window.real += v * cosine[j]
                     window.imaginary += v * sine[j]
+                    if let onsetBed { window.music += onsetBed.basis[j] * v }
                 }
+                onsetBed?.subtract(from: &window)
                 let ts = base + UInt64(Double(i) * 1e9 / rate)
                 if window.rms > 0.00015 && window.score > 0.27 && (lastEvent == 0 || ts > lastEvent + 250_000_000) {
                     if let previous = pulse { measured(previous.summary()) }
@@ -381,7 +515,7 @@ final class ToneMeter {
                     count += 1
                     detected(ts, window.rms, window.score)
                     audit?.trigger(ts)
-                    pulse = PulseObservation(onset: ts, rate: rate, cosine: shortCosine, sine: shortSine)
+                    pulse = PulseObservation(onset: ts, rate: rate, cosine: shortCosine, sine: shortSine, bed: pulseBed)
                 }
             }
         }
@@ -473,9 +607,21 @@ let input = engine.inputNode
 let format = input.outputFormat(forBus: 0)
 let rate = format.sampleRate
 guard rate > 0 else { emit("microphone_unavailable"); exit(3) }
-let meter = ToneMeter(rate: rate, detected: { ts, rms, score in
+let useSweep = CommandLine.arguments.contains("--sweep")
+let isolateMarkers = CommandLine.arguments.contains("--isolate-markers")
+guard !useSweep || (rate == 48000 && !isolateMarkers && !CommandLine.arguments.contains("--envelope-audit")) else {
+    emit("sweep_requires_48_khz_and_no_tone_audit"); exit(5)
+}
+guard !isolateMarkers || (rate == 48000 && CommandLine.arguments.contains("--music-probe")) else {
+    emit("marker_isolation_requires_48_khz_music_probe"); exit(5)
+}
+func onset(_ ts: UInt64, _ rms: Double, _ score: Double) {
     emit("{\"event\":\"acoustic_tone\",\"monotonic_ns\":\(ts),\"rms\":\(rms),\"score\":\(score)}")
-}, measured: { emit($0.json) }, audited: CommandLine.arguments.contains("--envelope-audit") ? { emit($0.json) } : nil)
+}
+let sweep = useSweep ? SweepMeter(detected: onset) : nil
+let meter = ToneMeter(rate: rate, isolateMarkers: isolateMarkers, detected: onset,
+                      measured: { emit($0.json) },
+                      audited: CommandLine.arguments.contains("--envelope-audit") ? { emit($0.json) } : nil)
 // Keep pipe writes off the microphone callback. If the reader stalls, drop
 // a feature batch. The Python coverage check will reject the resulting gap.
 let musicOutput = DispatchQueue(label: "roomwave.meter.bands")
@@ -496,17 +642,22 @@ let musicMeter: MusicBandMeter? = CommandLine.arguments.contains("--music-probe"
 input.installTap(onBus: 0, bufferSize: 1024, format: format) { b, t in
     guard t.isHostTimeValid, let ptr = b.floatChannelData?[0] else { return }
     let base = AudioConvertHostTimeToNanos(t.hostTime)
-    meter.process(ptr, frames: Int(b.frameLength), base: base)
+    if let sweep {
+        sweep.process(ptr, frames: Int(b.frameLength), base: base)
+    } else {
+        meter.process(ptr, frames: Int(b.frameLength), base: base)
+    }
     musicMeter?.process(ptr, frames: Int(b.frameLength), base: base)
 }
 do {
     try engine.start()
-    emit("{\"event\":\"microphone_ready\",\"rate\":\(rate),\"host_ns\":\(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()))}")
+    emit("{\"event\":\"microphone_ready\",\"sweep\":\(useSweep),\"isolated_markers\":\(isolateMarkers),\"rate\":\(rate),\"host_ns\":\(AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()))}")
     Thread.sleep(forTimeInterval: min(300, max(1, seconds)))
     input.removeTap(onBus: 0)
     engine.stop()
+    sweep?.finish()
     meter.finish()
-    emit("{\"event\":\"microphone_done\",\"detections\":\(meter.count)}")
+    emit("{\"event\":\"microphone_done\",\"detections\":\(sweep?.count ?? meter.count)}")
 } catch {
     emit("microphone_error: \(error)"); exit(4)
 }

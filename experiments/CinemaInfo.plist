@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>io.github.newtonlorenz.roomwave.cinema</string>
+<key>CFBundleName</key><string>Roomwave Cinema Experiment</string>
+<key>NSAudioCaptureUsageDescription</key><string>Route only the selected app’s sound to a local multichannel HDMI output for testing.</string>
+</dict></plist>

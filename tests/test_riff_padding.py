@@ -57,9 +57,10 @@ class PaddingTests(unittest.TestCase):
                     with arrival:
                         queue.append((time.monotonic(), chunk))
                         arrival.notify_all()
+                disconnected = threading.Event()
                 cap = SimpleNamespace(wave=fmt, lock=lock, arrival=arrival, queue=queue,
                                       start_live=start_live, error=None, pump_done=threading.Event(),
-                                      live=False, sent=0, stop_observing_music=lambda: None)
+                                      live=False, sent=0, stop_observing_music=disconnected.set)
                 class FastWarmup(threading.Event):
                     def wait(self, timeout=None):
                         return self.is_set()
@@ -96,6 +97,7 @@ class PaddingTests(unittest.TestCase):
                         finally:
                             conn.close()
                 self.assertFalse(stream.active)
+                self.assertTrue(disconnected.is_set(), 'HTTP disconnect did not stop observation')
 
     def test_rejects_unsupported_size(self):
         with self.assertRaises(ValueError), riff_padding.install(bridge, 0):

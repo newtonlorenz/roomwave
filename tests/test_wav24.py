@@ -51,7 +51,9 @@ class PackedWave(unittest.TestCase):
     def test_normal_and_recovery_transport(self):
         cases = [("adaptive", False, "wav24", 24), ("adaptive", True, "wav24", 16),
                  ("immediate", False, "wav16", 16), ("immediate", False, "wav24", 24),
-                 ("immediate", True, "wav24", 16), ("trial355", False, "wav24", 24)]
+                 ("immediate", True, "wav24", 16), ("trial355", False, "wav24", 24),
+                 ("music", False, "wav24", 24), ("music-low", False, "wav24", 24),
+                 ("music-quick", False, "wav24", 24), ("music-safe", False, "wav24", 24)]
         for profile, recovering, requested, bits in cases:
             with self.subTest(profile=profile, recovering=recovering, requested=requested), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
@@ -123,6 +125,12 @@ while True:
                     self.assertEqual(ready[0]["step_ms"], 5)
                     self.assertEqual(ready[0]["cushion_ms"], 0)
                     self.assertEqual(ready[0]["trim_ms"], 350)
+                elif profile in ("music", "music-low", "music-quick", "music-safe"):
+                    expected = {"music": (300, 30), "music-low": (345, 40),
+                                "music-quick": (360, 40), "music-safe": (225, 80)}
+                    self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), expected[profile])
+                    self.assertEqual(ready[0]["quick_start"], profile == "music-quick")
+                    self.assertEqual(ready[0]["recovering"], profile == "music-safe")
                 elif profile == "trial355":
                     self.assertNotIn("step_ms", ready[0])
                     self.assertEqual((ready[0]["trim_ms"], ready[0]["cushion_ms"]), (355, 80))

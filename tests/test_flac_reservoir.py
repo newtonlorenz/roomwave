@@ -6,11 +6,22 @@ import random
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
 import flac_live
 import flac_reservoir as reservoir
+
+
+def decode24(data):
+    # A large FLAC fixture and decoded PCM can fill both sides of a pipe on macOS.
+    with tempfile.TemporaryFile() as source:
+        source.write(data)
+        source.seek(0)
+        return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-f", "flac", "-i", "pipe:0",
+                               "-f", "s24le", "pipe:1"], stdin=source, capture_output=True,
+                              check=True, timeout=30).stdout
 
 
 def metadata_blocks(data):
@@ -85,8 +96,7 @@ class ReservoirTests(unittest.TestCase):
                 parsed = metadata_blocks(data)
                 self.assertEqual([x for tag, x in parsed if tag == 1], [bytes(pad)] if pad else [])
                 self.assertEqual(parsed[0][0], 0)
-                decoded = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-f", "flac", "-i", "pipe:0",
-                    "-f", "s24le", "pipe:1"], input=data, capture_output=True, check=True).stdout
+                decoded = decode24(data)
                 self.assertEqual(decoded, expected)
                 dump = subprocess.run(["ffprobe", "-v", "error", "-f", "flac", "-show_packets",
                     "-show_entries", "packet=pos,size,duration", "-of", "json", "pipe:0"],
@@ -124,8 +134,7 @@ class ReservoirTests(unittest.TestCase):
             for i in range(limit + 1):
                 sink.write(raw[i % len(raw)])
         data = dst.getvalue()
-        decoded = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-f", "flac", "-i", "pipe:0",
-            "-f", "s24le", "pipe:1"], input=data, capture_output=True, check=True).stdout
+        decoded = decode24(data)
         self.assertEqual(decoded, b"".join(pcm[i % len(pcm)] for i in range(limit + 1)))
         report = subprocess.run(["ffprobe", "-v", "error", "-f", "flac", "-show_packets",
             "-show_entries", "packet=pos,size,duration", "-of", "json", "pipe:0"],

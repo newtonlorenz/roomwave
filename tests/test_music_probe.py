@@ -38,7 +38,7 @@ func runMeterFixtures() {
         let reflected: Float = i >= echo ? 0.18 * input[i-echo] : 0
         mono[delay+i] = 0.18 * (input[i] + reflected)
     }
-    let tones = ToneMeter(rate: 48000, detected: { t, _, _ in print("pip \\(t)") }, measured: { print("pulse \\($0.assessment)") })
+    let tones = ToneMeter(rate: 48000, isolateMarkers: mode == "isolated", detected: { t, _, _ in print("pip \\(t)") }, measured: { print("pulse \\($0.assessment)") })
     let music = MusicBandMeter(rate: 48000) { t, levels in
         print("band \\(t) \\(levels[0]) \\(levels[1]) \\(levels[2])")
     }
@@ -90,6 +90,20 @@ class MusicProbeTests(unittest.TestCase):
         self.assertEqual(music_probe.assess(flat, onsets, heard)["reason"], "music_pattern_not_resolved")
         quiet = [(t, [b*1e-5 for b in music_probe.levels_at(t-170-5000)]) for t,_ in flat]
         self.assertEqual(music_probe.assess(quiet, onsets, heard)["reason"], "music_below_meter_floor")
+
+    def test_isolation_requires_meter_confirmation(self):
+        for rate, supported in [(44100, True), (48000, False), (48000, True)]:
+            with patch.object(acoustic.subprocess, "Popen") as popen:
+                hello = dict(event="microphone_ready", rate=rate, isolated_markers=supported)
+                popen.return_value.stdout = io.StringIO(json.dumps(hello) + "\n")
+                ctx = acoustic.meter_events("meter", 7, False, [], [], [], [], isolate_markers=True)
+                if supported and rate == 48000:
+                    with ctx:
+                        pass
+                else:
+                    with self.assertRaises(RuntimeError), ctx:
+                        self.fail("Incompatible meter accepted")
+                self.assertIn("--isolate-markers", popen.call_args.args[0])
 
     def test_feature_batch_protocol_and_acoustic_quality_gate(self):
         points = [[1_005_000_000, .1, .2, .3], [0, "bad", .2, .3]]
@@ -158,3 +172,35 @@ class MusicProbeTests(unittest.TestCase):
                         self.assertTrue(20 <= result["longest_dip_ms"] <= 30)
                     self.assertGreater(result["min_band_correlation"], .95)
                 print(json.dumps(dict(fixture=mode, **result)))
+
+            # The louder backing track can mask a weaker marker. Exercise the
+            # actual 24-bit samples, reflection, 1024-frame callbacks and meter.
+            acoustic.make_signal(wav, acoustic.ONSETS, music=True, stronger_music=True)
+            with wave.open(str(wav)) as reader:
+                frames = reader.getnframes()
+                source = reader.readframes(frames)
+            bed = music_probe.make_music(frames, stronger=True)
+            pcm.write_bytes(bed)
+            def isolated():
+                lines = subprocess.check_output([binary, pcm, "isolated"], text=True).splitlines()
+                return ([float(line.split()[1])/1e6 for line in lines if line.startswith("pip ")],
+                        [line.split()[1] for line in lines if line.startswith("pulse ")])
+            self.assertEqual(isolated(), ([], []))
+            data = bytearray(bed)
+            for onset in acoustic.ONSETS:
+                start = round(onset * 48000) * 6
+                for pos in range(start, start + 4800 * 6, 3):
+                    dry = int.from_bytes(bed[pos:pos+3], "little", signed=True)
+                    tone = int.from_bytes(source[pos:pos+3], "little", signed=True) - dry
+                    code = dry + round(tone * 10**(-9/20))
+                    data[pos:pos+3] = code.to_bytes(3, "little", signed=True)
+            pcm.write_bytes(data)
+            heard, quality = isolated()
+            self.assertEqual(quality, ["continuous"] * 8)
+            self.assertEqual(len(heard), 8)
+            self.assertTrue(all(abs(t - 1170 - 1000*s) < 15 for t, s in zip(heard, acoustic.ONSETS)))
+            for onset in acoustic.ONSETS:
+                start = (round(onset * 48000) + 1920) * 6
+                data[start:start + 720 * 6] = bytes(720 * 6)
+            pcm.write_bytes(data)
+            self.assertEqual(isolated()[1], ["interrupted"] * 8)

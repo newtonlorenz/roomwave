@@ -38,7 +38,9 @@
 
 ## What you get
 
-The table describes the current preview; the 0.4.1 release is for basic playback.
+The table describes the 0.8.0 preview. The 0.4.1 release supports basic playback.
+
+The [0.9.2 source build](#build-it-yourself) also shows **Muted** in the menu bar when the Sonos room itself is muted, even with the Mac volume turned up. Open the menu and choose **Unmute Sonos** to hear it again.
 
 | Feature | What it does |
 |---|---|
@@ -55,6 +57,8 @@ The table describes the current preview; the 0.4.1 release is for basic playback
 These 48 kHz WAV24 measurements come from one Mac Studio and one Sonos One stereo pair. Room and network conditions affect results. In a separate fast trial, 118.7 ms came with dips in 11 of 32 tones. Follow the [release measurements](experiments/startup.md), [stability trials](experiments/stability.md) and [raw trial data](experiments/startup-results.json).
 
 The 0.8.0 preview includes a 355 ms startup-trim listening trial. On the same pair it averaged **129.2 ms from Mac socket write to microphone** over a 3 min 51 s stream. Five of 200 test tones had brief dips. [Long-session and reconnect results](experiments/music-trim.md)
+
+Building from source? The 0.9.2 preview adds [Quick start](docs/usage.md#quick-start-in-092) to Adaptive music. Live streaming started about 0.9 seconds sooner on one stereo pair. Across two short connections, capture-to-microphone delay averaged 156 ms. Music continuity was inconclusive. [Timing and sample checks](docs/verification.md#092-quick-start)
 
 ## How it works
 

@@ -68,3 +68,37 @@ class SystemVolumeTests(unittest.TestCase):
             with self.assertRaises(rooms.UnsafeRoom):
                 target.adjust_playback_volume("owned-stream", lambda: True, 1, None)
             render.assert_not_called()
+
+    def test_reads_sonos_master_mute_independently_of_mac_gain(self):
+        target = rooms.Target("room", "peer", "local", "Room")
+        for value, expected in (("1", True), ("true", True), ("0", False), ("False", False),
+                                ("", None), ("unexpected", None)):
+            with self.subTest(value=value), patch.object(rooms, "soap", return_value={"CurrentMute": value}) as soap:
+                self.assertIs(target.read_mute(), expected)
+                soap.assert_called_once_with("peer", "RenderingControl", "/MediaRenderer/RenderingControl/Control",
+                                             "GetMute", InstanceID=0, Channel="Master")
+        for error in (OSError("timeout"), rooms.UnsafeRoom("invalid response")):
+            with patch.object(rooms.Target, "_rendering", side_effect=error):
+                self.assertIsNone(target.read_mute())
+
+    def test_live_mute_samples_do_not_cross_ownership_or_stream_changes(self):
+        for case in ("live", "stopped", "expired", "reconnected", "unknown"):
+            stream = SimpleNamespace(live=case != "stopped", generation=3,
+                                     lease=SimpleNamespace(valid=lambda: case != "expired"))
+            stop = threading.Event()
+
+            def sample():
+                if case == "reconnected":
+                    stream.generation += 1
+                return None if case == "unknown" else True
+
+            with self.subTest(case=case), patch.object(bridge, "emit") as emit, \
+                    patch.object(stop, "wait", side_effect=lambda delay: stop.set()), \
+                    patch.object(rooms.Target, "read_mute", side_effect=sample) as read:
+                bridge.monitor_room_mute(rooms.Target("room", "peer", "local", "Room"), stream, stop)
+                if case in ("stopped", "expired"):
+                    read.assert_not_called()
+                if case in ("live", "unknown"):
+                    emit.assert_called_once_with("room_mute", generation=3, muted=None if case == "unknown" else True)
+                else:
+                    emit.assert_not_called()

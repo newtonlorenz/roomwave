@@ -188,6 +188,14 @@ class Target:
             raise UnsafeRoom("Invalid volume reported by the speaker.")
         return int(value)
 
+    def read_mute(self):
+        """Read the verified coordinator's master mute without changing its level."""
+        try:
+            raw = self._rendering("GetMute").get("CurrentMute", "")
+        except (OSError, UnsafeRoom):
+            return None
+        return {"1": True, "true": True, "0": False, "false": False}.get(raw.strip().lower())
+
     def volume(self, value=None):
         if value is not None:
             if not isinstance(value, int) or not 0 <= value <= 100:
@@ -286,7 +294,11 @@ def main():
     volume.add_argument("--set", type=int, choices=range(101), metavar="0..100")
     args = parser.parse_args()
     try:
-        result = list_rooms() if args.command == "list" else {"volume": resolve(args.room).volume(args.set)}
+        if args.command == "list":
+            result = list_rooms()
+        else:
+            room = resolve(args.room)
+            result = {"volume": room.volume(args.set), "muted": room.read_mute()}
         print(json.dumps(result))
     except (OSError, UnsafeRoom, subprocess.TimeoutExpired) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)

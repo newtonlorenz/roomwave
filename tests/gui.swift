@@ -44,6 +44,11 @@ func runGuiChecks(on delegate: AppDelegate) {
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
     }
 
+    func reportMute(_ value: String, generation: Int = 2) {
+        let event = #"{"event":"room_mute","generation":\#(generation),"muted":\#(value)}"#
+        try! event.write(to: directory.appendingPathComponent("mute-event"), atomically: true, encoding: .utf8)
+    }
+
     let minimum = "Minimum delay (experimental)"
     let standard = "Standard (16-bit WAV)"
     let higher = "Higher resolution (24-bit WAV, experimental)"
@@ -84,11 +89,35 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(root.item(withTitle: "Measure speaker delay with microphone…")?.isEnabled == true)
     precondition(root.item(withTitle: "Speaker delay · unmeasured") != nil)
     let delayRow = root.item(withTitle: "Mac sender delay · 71.4 ms avg")!
+    // Mac output is unmuted. The receiver can still be silent at nonzero volume.
+    reportMute("true")
+    expect("Room muted at connection") {
+        delegate.badgeText == "Muted" && root.item(withTitle: "Sonos muted · Studio fixture") != nil &&
+            root.item(withTitle: "Unmute Sonos")?.isEnabled == true
+    }
+    precondition(volumeCommands().isEmpty)
+    reportMute("false", generation: 1)
+    waitForVolumeSample()
+    precondition(delegate.badgeText == "Muted", "Ignore a previous stream's mute state")
+    reportMute("null")
+    expect("Unknown is not unmuted") {
+        root.item(withTitle: "Sonos mute status unavailable") != nil && delegate.badgeText == ""
+    }
+    reportMute("false")
+    expect("Sonos app unmuted") {
+        root.item(withTitle: "Sonos unmuted") != nil && root.item(withTitle: "Unmute Sonos")?.isHidden == true
+    }
+    precondition(root.item(withTitle: "Mac sender delay · 71.4 ms avg") === delayRow)
     try! Data().write(to: directory.appendingPathComponent("empty-window"))
     expect("Idle periods expire while the menu is displayed") {
         root.item(withTitle: "Mac sender delay · Waiting for audio") === delayRow
     }
-    expect("Remembers actual per-room trim") { defaults.dictionary(forKey: "trimByRoom")?["test-room"] as? Int == 225 }
+    func saved(_ format: String) -> Int? {
+        let trims = defaults.dictionary(forKey: "adaptiveTrimByRoom")?["test-room"] as? [String: Int]
+        return trims?[format]
+    }
+    expect("Remembers actual per-format trim") { saved("wav16") == 225 }
+    precondition(saved("wav24") == nil && defaults.object(forKey: "trimByRoom") == nil)
     waitForVolumeSample()
     precondition(volumeCommands().isEmpty, "A new connection preserves room gain")
     nativeLevel = OutputLevel(device: 100, percent: 58, muted: false)
@@ -109,7 +138,16 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate("Use Mac volume controls", in: root)
     waitForVolumeSample()
     precondition(volumeCommands().count == 2, "Opting in establishes a baseline without writing")
+    reportMute("true")
+    expect("Mute returns") { delegate.badgeText == "Muted" }
+    activate("Unmute Sonos", in: root)
+    expect("Explicit unmute only, without changing gain") {
+        volumeCommands().count == 3 && volumeCommands().last == VolumeCommand(delta: 0, mute: false)
+    }
+    precondition(delegate.badgeText == "Muted", "Keep warning until speaker confirms")
     notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    precondition(delegate.badgeText == "")
+    try! FileManager.default.removeItem(at: directory.appendingPathComponent("mute-event"))
     mode("takeover")
     notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
     expect("Wake yields to competing playback") { root.items.first?.title == "Another source is playing" }
@@ -120,6 +158,7 @@ func runGuiChecks(on delegate: AppDelegate) {
     activate("Lower latency (experimental)", in: root.item(withTitle: "Buffering")!.submenu!)
     precondition(defaults.string(forKey: "bufferProfile") == "fast")
     defaults.set(["test-room": 175], forKey: "trimByRoom")
+    defaults.set(["test-room": ["wav16": 175]], forKey: "adaptiveTrimByRoom")
     mode("live")
     activate("Connect", in: root)
     expect("Fast manual connect") { root.items.first?.title == "Connected" }
@@ -159,6 +198,7 @@ func runGuiChecks(on delegate: AppDelegate) {
     expect("Stop higher-resolution test") { root.items.first?.title == "Disconnected" }
     precondition(root.item(withTitle: "Audio format")?.submenu?.item(withTitle: higher)?.state == .on)
     defaults.set(["test-room": 225], forKey: "trimByRoom")
+    defaults.set(["test-room": ["wav16": 225]], forKey: "adaptiveTrimByRoom")
     activate(minimum, in: root.item(withTitle: "Buffering")!.submenu!)
     precondition(Set(defaults.stringArray(forKey: "minimumDelayRooms") ?? []) == ["other-room", "test-room"])
     precondition(defaults.string(forKey: "bufferProfile") == "adaptive")
@@ -196,6 +236,7 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(buffering().item(withTitle: trial)?.state == .on)
     precondition(defaults.stringArray(forKey: "trial355Rooms") == ["test-room"])
     defaults.set(["test-room": 175], forKey: "trimByRoom")
+    defaults.set(["test-room": ["wav16": 175]], forKey: "adaptiveTrimByRoom")
     activate("Connect", in: root)
     expect("Explicit listening trial") { root.items.first?.title == "Connected · 24-bit WAV · 355 ms trim trial" }
     precondition(arguments().last?.suffix(4) == ["--profile", "trial355", "--format", "wav24"])
@@ -207,6 +248,81 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(arguments().last?.suffix(5) == ["--profile", "adaptive", "--recover", "--trim-ms", "175"])
     activate("Disconnect", in: root)
     expect("Stop trial recovery") { root.items.first?.title == "Disconnected" }
+    let music = "Adaptive music (24-bit WAV)"
+    let shorter = "Shorter speaker buffer"
+    let quick = "Quick start (experimental)"
+    defaults.set(["other-room"], forKey: "shorterMusicRooms")
+    defaults.set(["other-room"], forKey: "quickStartRooms")
+    precondition(buffering().item(withTitle: shorter) == nil)
+    activate(music, in: buffering())
+    precondition(buffering().item(withTitle: shorter)?.state == .off)
+    precondition(buffering().item(withTitle: quick) == nil)
+    precondition(defaults.stringArray(forKey: "musicRooms") == ["test-room"])
+    precondition(defaults.stringArray(forKey: "trial355Rooms") == [])
+    activate("Connect", in: root)
+    expect("Music uses its own 24-bit policy") {
+        root.items.first?.title == "Connected · 24-bit WAV · Adaptive music" &&
+            root.item(withTitle: "Mac buffer · 44 ms target · 300 ms trim") != nil
+    }
+    precondition(arguments().last?.suffix(4) == ["--profile", "music", "--format", "wav24"])
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("First music retry retains 24 bits") { root.items.first?.title == "Connected · 24-bit WAV · protected retry" }
+    precondition(arguments().last?.suffix(4) == ["--profile", "music-safe", "--format", "wav24"])
+    waitForVolumeSample()
+    precondition(saved("wav16") == 175 && saved("wav24") == nil)
+    activate("Disconnect", in: root)
+    expect("Music stopped") { root.items.first?.title == "Disconnected" }
+    activate(shorter, in: buffering())
+    precondition(buffering().item(withTitle: shorter)?.state == .on)
+    precondition(buffering().item(withTitle: quick)?.state == .off)
+    precondition(defaults.stringArray(forKey: "shorterMusicRooms") == ["other-room", "test-room"])
+    activate(quick, in: buffering())
+    precondition(buffering().item(withTitle: quick)?.state == .on)
+    precondition(defaults.stringArray(forKey: "quickStartRooms") == ["other-room", "test-room"])
+    activate("Connect", in: root)
+    expect("Quick start has its own trim, format and reserve") {
+        root.items.first?.title == "Connected · 24-bit WAV · Quick start" &&
+            root.item(withTitle: "Mac buffer · 54 ms target · 360 ms trim") != nil
+    }
+    precondition(arguments().last?.suffix(4) == ["--profile", "music-quick", "--format", "wav24"])
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Quick start wake uses protected WAV24") {
+        root.items.first?.title == "Connected · 24-bit WAV · protected retry"
+    }
+    precondition(arguments().last?.suffix(4) == ["--profile", "music-safe", "--format", "wav24"])
+    activate("Disconnect", in: root)
+    expect("Stop quick start") { root.items.first?.title == "Disconnected" }
+    activate(quick, in: buffering())
+    precondition(buffering().item(withTitle: shorter)?.state == .on)
+    precondition(buffering().item(withTitle: quick)?.state == .off)
+    activate(quick, in: buffering())
+    activate(shorter, in: buffering())
+    precondition(defaults.stringArray(forKey: "shorterMusicRooms") == ["other-room"])
+    precondition(defaults.stringArray(forKey: "quickStartRooms") == ["other-room"])
+    precondition(buffering().item(withTitle: quick) == nil)
+    activate(shorter, in: buffering())
+    mode("music-fail")
+    activate("Connect", in: root)
+    expect("Shorter speaker buffer and adaptive reserve") {
+        root.items.first?.title == "Connected · 24-bit WAV · Adaptive music" &&
+            root.item(withTitle: "Mac buffer · 54 ms target · 345 ms trim") != nil
+    }
+    precondition(arguments().last?.suffix(4) == ["--profile", "music-low", "--format", "wav24"])
+    notifications.post(name: NSWorkspace.willSleepNotification, object: nil)
+    notifications.post(name: NSWorkspace.didWakeNotification, object: nil)
+    expect("Failed music retry falls back to WAV16") {
+        root.items.first?.title == "Connected · 16-bit WAV · adaptive recovery"
+    }
+    waitForVolumeSample()
+    precondition(saved("wav16") == 175 && saved("wav24") == nil, "Recovery cannot replace saved trim")
+    precondition(arguments().dropLast().last?.contains("music-safe") == true)
+    precondition(arguments().last?.contains("--recover") == true)
+    activate("Disconnect", in: root)
+    expect("Stop music fallback") { root.items.first?.title == "Disconnected" }
+    activate(trial, in: buffering())
+    precondition(defaults.stringArray(forKey: "musicRooms") == [])
     let launchOption = "Connect to saved room on launch"
     precondition(root.item(withTitle: launchOption)?.state == .off)
     activate(launchOption, in: root)
@@ -225,7 +341,24 @@ func runGuiChecks(on delegate: AppDelegate) {
     precondition(arguments().last?.contains("--recover") == false)
     precondition(arguments().last?.contains("adaptive") == true && arguments().last?.contains("trial355") == false)
 
+    activate(music, in: buffering())
+    let musicLogin = AppDelegate()
+    musicLogin.applicationDidFinishLaunching(launch)
+    expect("Music login yields to another source") { musicLogin.menu.items.first?.title == "Another source is playing" }
+    precondition(arguments().last?.contains("--auto-connect") == true && arguments().last?.contains("music-low") == true)
+    activate(quick, in: buffering())
+    let quickLogin = AppDelegate()
+    quickLogin.applicationDidFinishLaunching(launch)
+    expect("Quick start login respects other sources") {
+        quickLogin.menu.items.first?.title == "Another source is playing"
+    }
+    precondition(arguments().last?.contains("--auto-connect") == true && arguments().last?.contains("music-quick") == true)
     activate(standard, in: root.item(withTitle: "Audio format")!.submenu!)
+    precondition(defaults.stringArray(forKey: "quickStartRooms") == ["other-room"])
+    precondition(defaults.stringArray(forKey: "shorterMusicRooms") == ["other-room"])
+    precondition(buffering().item(withTitle: shorter) == nil)
+    precondition(defaults.stringArray(forKey: "musicRooms") == [])
+    precondition(buffering().item(withTitle: music)?.isEnabled == false)
     precondition(defaults.stringArray(forKey: "trial355Rooms") == [])
     precondition(buffering().item(withTitle: trial)?.isEnabled == false)
     precondition(buffering().item(withTitle: "Conservative")?.state == .on)

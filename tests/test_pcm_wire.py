@@ -42,10 +42,11 @@ class TestPCMTransport(unittest.TestCase):
 
                 stop = TrialClock()
                 raw = array.array("f", [1/8388608, -3/8388608] * 480).tobytes()
+                disconnected = threading.Event()
                 cap = SimpleNamespace(lock=threading.Lock(), live=False,
                                       queue=collections.deque(), target=8,
                                       start_live=lambda target: None, take=lambda: bridge.pcm16(raw),
-                                      stop_observing_music=lambda: None)
+                                      stop_observing_music=disconnected.set)
                 stream = bridge.Stream(cap, SimpleNamespace(ip="127.0.0.1"), stop, 350, 8)
                 with wire_server(bridge, stream) as server:
                     for method in ["HEAD", "GET"]:
@@ -80,3 +81,4 @@ class TestPCMTransport(unittest.TestCase):
                         finally:
                             conn.close()
                 self.assertFalse(stream.active)
+                self.assertTrue(disconnected.is_set(), 'HTTP disconnect did not stop observation')

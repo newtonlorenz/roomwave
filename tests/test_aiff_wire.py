@@ -63,10 +63,11 @@ class AiffTest(unittest.TestCase):
                         return self.is_set() or self.count > 261
 
                 raw = array.array("f", [1 / (1 << (bits-1)), -3 / (1 << (bits-1))] * 480)
+                disconnected = threading.Event()
                 cap = SimpleNamespace(wave=fmt, lock=threading.Lock(), live=False,
                                       queue=[], target=8, start_live=lambda n: None,
                                       take=lambda: fmt.encode(raw.tobytes()),
-                                      stop_observing_music=lambda: None)
+                                      stop_observing_music=disconnected.set)
                 stream = bridge.Stream(cap, SimpleNamespace(ip="127.0.0.1"), TrialClock(), 350, 8)
                 descriptor = ElementTree.fromstring(bridge.metadata(stream.route)).find(".//{*}res")
                 self.assertEqual(descriptor.get("protocolInfo"), "http-get:*:audio/x-aiff:*")
@@ -94,3 +95,4 @@ class AiffTest(unittest.TestCase):
                         finally:
                             conn.close()
                 self.assertFalse(stream.active)
+                self.assertTrue(disconnected.is_set(), 'HTTP disconnect did not stop observation')

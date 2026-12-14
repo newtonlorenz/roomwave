@@ -27,7 +27,22 @@ ONSETS = (9, 9.53, 10.74, 11.48, 12.96, 13.87, 14.51, 15.69)
 RATE = 48000
 
 
-def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both", music=False, stronger_music=False):
+def add_sweep(data, start):
+    """20 ms timing pilot for capture and socket, 80 ms sweep for the mic."""
+    from programme_bed import add_pulse
+    add_pulse(data, start, 960)
+    for i in range(3840):
+        t = i / RATE
+        fade = min(1, i / 240, (3839 - i) / 240)
+        code = round(8000 * 256 * fade * math.sin(math.tau * (1100*t + 20000*t*t)))
+        for ch in (0, 1):
+            pos = (start + 960 + i) * 6 + 3 * ch
+            bed = int.from_bytes(data[pos:pos+3], "little", signed=True)
+            data[pos:pos+3] = (code + bed).to_bytes(3, "little", signed=True)
+
+
+def make_signal(path, onsets, startup_probe=False, programme=False, marker_channel="both", music=False,
+                stronger_music=False, sweep=False):
     # Generate true 24-bit input for every candidate, including the WAV16 control.
     from programme_bed import add_pulse, make_bed
     frames = round((onsets[-1] + 4) * RATE)
@@ -40,7 +55,10 @@ def make_signal(path, onsets, startup_probe=False, programme=False, marker_chann
     if startup_probe:
         tones += [(2 + i * .32, 3840) for i in range(15)]
     for start, length in tones:
-        add_pulse(data, round(start * RATE), length, marker_channel)
+        if sweep:
+            add_sweep(data, round(start * RATE))
+        else:
+            add_pulse(data, round(start * RATE), length, marker_channel)
     with wave.open(str(path), "wb") as file:
         file.setparams((2, 3, RATE, 0, "NONE", ""))
         file.writeframes(data)
@@ -225,19 +243,31 @@ def envelope_summary(markers, heard, pairs, records, expected):
 
 
 @contextlib.contextmanager
-def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes, music_windows=None):
+def meter_events(executable, seconds, envelope_enabled, heard, pulses, envelopes, music_windows=None,
+                 isolate_markers=False, sweep=False):
     cmd = [executable, str(seconds)]
+    if sweep:
+        cmd.append("--sweep")
     if envelope_enabled:
         cmd.append("--envelope-audit")
     if music_windows is not None:
         cmd.append("--music-probe")
+    if isolate_markers:
+        if music_windows is None:
+            raise ValueError("Marker isolation requires the synthetic music probe.")
+        cmd.append("--isolate-markers")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
     reader = None
     try:
         try:
-            ready = json.loads(proc.stdout.readline()).get("event") == "microphone_ready"
+            info = json.loads(proc.stdout.readline())
+            ready = info.get("event") == "microphone_ready"
         except (ValueError, AttributeError):
             ready = False
+        if sweep and (not ready or info.get("rate") != 48000 or info.get("sweep") is not True):
+            raise RuntimeError("Sweep timing requires the updated meter and a 48 kHz microphone.")
+        if isolate_markers and (not ready or info.get("rate") != 48000 or info.get("isolated_markers") is not True):
+            raise RuntimeError("Marker isolation requires the updated meter and a 48 kHz microphone.")
         if not ready:
             raise RuntimeError("The tone detector needs microphone access.")
         def listen():
@@ -291,6 +321,8 @@ def measure(args):
     marker_channel = getattr(args, "marker_channel", "both")
     music = getattr(args, "music_probe", False)
     stronger_music = getattr(args, "stronger_music", False)
+    isolate = getattr(args, "isolate_markers", False)
+    sweep = getattr(args, "sweep", False)
     music_windows = [] if music else None
     if music:
         from music_probe import assess, contains_pip
@@ -316,13 +348,14 @@ def measure(args):
         events.append(dict(event=kind, **fields))
     with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
         path = Path(folder) / "signal.wav"
-        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel, music, stronger_music)
+        make_signal(path, onsets, args.startup_probe, args.programme_bed, marker_channel, music, stronger_music, sweep)
         source_audit = None
         if getattr(args, "source_pcm", False):
             from source_pcm import SourcePCM
             source_audit = SourcePCM(path, onsets, marker_channel, pcm_audit)
             stack.callback(source_audit.close)
-        stack.enter_context(meter_events(args.meter, trial_seconds + 8, envelope_enabled, heard, pulses, envelopes, music_windows))
+        stack.enter_context(meter_events(args.meter, trial_seconds + 8, envelope_enabled, heard, pulses, envelopes,
+                                         music_windows, isolate_markers=isolate, sweep=sweep))
         player_start = time.monotonic()
         player = subprocess.Popen(["/usr/bin/afplay", str(path)])
         stack.callback(close_child, player)
@@ -477,6 +510,9 @@ def measure(args):
         # independent markers agree in order and there are no extra detections.
         aligned = [heard[j] for _, j in pairs] if len(markers) == len(heard) == len(onsets) else []
         diagnostic["music_probe"] = assess(music_windows, onsets, aligned)
+        diagnostic["isolated_markers"] = isolate
+        if sweep:
+            diagnostic["probe"] = "80 ms sweep with 20 ms pilot"
         diagnostic["music_level"] = "stronger" if stronger_music else "standard"
     if args.wire_timing:
         diagnostic["downstream_timing"] = downstream_timing(wire, heard)
@@ -538,7 +574,7 @@ if __name__ == "__main__":
     parser.add_argument("--warmup", choices=("standard", "short", "paired", "tail", "gradual"), default="standard")
     parser.add_argument("--riff-padding", choices=(0, 16384, 65536), type=int, default=0,
                         help="Size of an experimental JUNK chunk before WAV24 data")
-    parser.add_argument("--product-profile", choices=("adaptive", "stable", "fast", "immediate"),
+    parser.add_argument("--product-profile", choices=("adaptive", "stable", "fast", "immediate", *bridge.MUSIC_BUFFERS),
                         help="Use the actual app profile, including its initial trim and cushion")
     parser.add_argument("--responsive-av", action="store_true",
                         help="Request Darwin responsive audiovisual service on the selected HTTP socket")
@@ -548,6 +584,10 @@ if __name__ == "__main__":
                         help="Mix calibration tones into the selected synthetic source channels")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--music-probe", action="store_true", help="Play a rhythmic stereo chord and check for deep acoustic dips between the timing tones")
+    parser.add_argument("--sweep", action="store_true",
+                        help="Measure timing with a frequency sweep. Within-tone quality remains unverified.")
+    parser.add_argument("--isolate-markers", action="store_true",
+                        help="Remove the six synthetic backing frequencies from tone detection at 48 kHz")
     parser.add_argument("--stronger-music", action="store_true", help="Raise only the music probe bed by 6.72 dB; keep timing pips and room volume unchanged")
     source.add_argument("--programme-bed", action="store_true", help="Add low-level stereo PCM24 between the tones")
     parser.add_argument("--dejitter-ms", choices=(0, 5, 10), type=int, default=0,
@@ -559,6 +599,13 @@ if __name__ == "__main__":
     parser.add_argument("--startup-probe", action="store_true",
                         help="Play short lead-in pips to measure time from connection request to first audible pip")
     options = parser.parse_args()
+    if options.product_profile in bridge.MUSIC_BUFFERS and options.format != "wav24":
+        parser.error("Adaptive music needs --format wav24")
+    if options.sweep and (not options.music_probe or not options.wire_timing or options.startup_probe
+                          or options.marker_channel != "both" or options.envelope_audit or options.isolate_markers):
+        parser.error("--sweep needs --music-probe --wire-timing and both channels without other tone diagnostics")
+    if options.isolate_markers and not options.music_probe:
+        parser.error("--isolate-markers requires --music-probe")
     if options.stronger_music and not options.music_probe:
         parser.error("--stronger-music requires --music-probe")
     if options.music_probe and options.format not in {"wav16", "wav24"}:

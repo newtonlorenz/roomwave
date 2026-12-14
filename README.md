@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0"><img alt="Download the 0.8.0 preview for Apple silicon" src="https://img.shields.io/badge/Download-0.8.0%20preview-eb7863?style=for-the-badge"></a>
+  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.4.1"><img alt="Download Roomwave 0.4.1 for Apple silicon" src="https://img.shields.io/badge/Download-0.4.1%20release-eb7863?style=for-the-badge"></a>
+  <a href="https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0"><img alt="Try the Roomwave 0.8.0 preview for Apple silicon" src="https://img.shields.io/badge/Try-0.8.0%20preview-76528e?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -29,16 +30,15 @@
 
 ## Quick start
 
-1. Download the [Apple silicon preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0), unzip it and move **Roomwave.app** to `~/Applications`. Open it and allow Local Network and System Audio Recording when macOS asks.
-2. Open the **Roomwave** menu, select your Sonos room and choose **Connect**. A manual connection replaces the selected room’s current source.
-3. Play something on your Mac. In Spotify’s device picker, select the Mac. Use your Mac’s volume keys or Control Centre to adjust the room.
+**Before downloading:** You'll need macOS 14.2 or newer and a Sonos room on the same trusted IPv4 network. Playback has been tested on a Sonos One stereo pair; other models may behave differently. Roomwave is for listening to Mac audio, not for latency-critical gaming or guaranteed video lip-sync.
 
-> [!TIP]
-> Enable **Open at login** and **Connect to saved room on launch** to reconnect automatically. Roomwave leaves a paused room or another source alone.
-
-For Intel builds, checksum verification and Gatekeeper details, see the [installation guide](docs/usage.md#install). The preview uses ad-hoc signing and requires macOS 14.2 or newer.
+1. Choose the [0.4.1 release](https://github.com/newtonlorenz/roomwave/releases/tag/v0.4.1) for basic playback, or the [0.8.0 preview](https://github.com/newtonlorenz/roomwave/releases/tag/v0.8.0) if you want to try Mac volume controls, reconnect at login or experimental buffering. The downloadable ZIPs are Apple silicon only. On Intel, [build from source](#build-it-yourself).
+2. Unzip, move **Roomwave.app** to `~/Applications`, and open it. The download is ad-hoc signed, not notarized. See [installation and checksum instructions](docs/usage.md#install) before opening it. Allow Local Network and System Audio Recording if prompted.
+3. Open the **Roomwave** menu, select your Sonos room and choose **Connect**. A manual connection replaces the selected room’s current source. Play something on your Mac; in Spotify’s device picker, select the Mac rather than the speaker.
 
 ## What you get
+
+The table describes the current preview; the 0.4.1 release is for basic playback.
 
 | Feature | What it does |
 |---|---|

@@ -6,7 +6,6 @@ from pathlib import Path
 import struct
 import sys
 import threading
-import time
 from types import SimpleNamespace
 import unittest
 
@@ -14,6 +13,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "experiments"), str(root / "engine")]
 import bridge
 import pcm_wire
+from wire_http_fixture import wire_server
 
 
 class TestPCMTransport(unittest.TestCase):
@@ -44,15 +44,10 @@ class TestPCMTransport(unittest.TestCase):
                 raw = array.array("f", [1/8388608, -3/8388608] * 480).tobytes()
                 cap = SimpleNamespace(lock=threading.Lock(), live=False,
                                       queue=collections.deque(), target=8,
-                                      start_live=lambda target: None, take=lambda: bridge.pcm16(raw))
+                                      start_live=lambda target: None, take=lambda: bridge.pcm16(raw),
+                                      stop_observing_music=lambda: None)
                 stream = bridge.Stream(cap, SimpleNamespace(ip="127.0.0.1"), stop, 350, 8)
-                server = bridge.RoomServer(("127.0.0.1", 0), bridge.handler_for(stream))
-                server.room_ip = "127.0.0.1"
-                thread = threading.Thread(target=server.serve_forever,
-                                          kwargs={"poll_interval": .01}, daemon=True)
-                thread.start()
-                try:
-                    stream.lease.renew()
+                with wire_server(bridge, stream) as server:
                     for method in ["HEAD", "GET"]:
                         conn = http.client.HTTPConnection(*server.server_address, timeout=1)
                         try:
@@ -84,12 +79,4 @@ class TestPCMTransport(unittest.TestCase):
                             self.assertEqual(response.read(480 * 6), pair * 480)
                         finally:
                             conn.close()
-                finally:
-                    stop.set()
-                    server.shutdown()
-                    server.server_close()
-                    thread.join(1)
-                    deadline = time.monotonic() + 1
-                    while stream.active and time.monotonic() < deadline:
-                        time.sleep(.005)
-                    self.assertFalse(stream.active)
+                self.assertFalse(stream.active)
